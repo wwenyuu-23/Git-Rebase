@@ -1,0 +1,91 @@
+# Modelling configuration for the EGT309 machine maintenance project.
+#
+# Every value that the modelling code needs (paths, column roles, thresholds,
+# feature sets) lives here so that no constant is hard-coded in src/modelling/.
+# Relative paths are resolved against the repository root.
+
+paths:
+  # Produced by 02_feature_engineering.ipynb (git-ignored, regenerate if missing).
+  feature_engineered_csv: data/feature_engineered_machine_readings.csv
+
+columns:
+  target: maintenance_required
+  timestamp: timestamp
+  split: data_split
+  # Category label used ONLY to group the temperature imputation; never a feature.
+  group: machine_id
+  # Column that was imputed during cleaning and is re-imputed inside the pipeline.
+  imputed: temperature
+  # 1 = the raw temperature reading was missing (computed from the row itself).
+  missing_indicator: temperature_missing
+
+  # Raw columns passed into the preprocessing pipeline. machine_id is consumed
+  # (and dropped) by the imputer; temperature_missing and signed vibration are
+  # kept for future ablation experiments but are not in feature sets A/B/C.
+  model_inputs:
+    - machine_id
+    - temperature
+    - vibration
+    - vibration_abs
+    - humidity
+    - pressure
+    - energy_consumption
+    - temperature_missing
+
+  # Derived columns that reproduce the target (see eda.ipynb section (g) and
+  # docs/feature_engineering_report.md section 10). Never allowed in X.
+  leakage:
+    - machine_status
+    - anomaly_flag
+    - predicted_remaining_life
+    - failure_type
+    - downtime_risk
+
+  # Engineered columns stored in the CSV by the feature engineering notebook.
+  # They are NOT used as inputs: the pipeline rebuilds them after train-fitted
+  # imputation. The stored copies are only used to verify the pipeline.
+  engineered:
+    - high_temperature
+    - temperature_excess
+    - high_vibration
+    - vibration_excess
+    - combined_sensor_risk
+
+splits:
+  # Labels written to the data_split column by 02_feature_engineering.ipynb
+  # (earliest 70% / next 15% / latest 15% of readings).
+  train: train
+  validation: validation
+  test: test
+
+# Frozen thresholds selected on train/validation in 02_feature_engineering.ipynb
+# (Stage 2). Data-driven, not engineering limits. Do not change.
+thresholds:
+  temperature: 90.0
+  vibration: 80.0
+
+# Feature sets defined in 02_feature_engineering.ipynb (Stage 5). Must stay identical.
+feature_sets:
+  A:
+    - temperature
+    - vibration_abs
+    - humidity
+    - pressure
+    - energy_consumption
+  B:
+    - temperature
+    - vibration_abs
+    - high_temperature
+    - temperature_excess
+    - high_vibration
+    - vibration_excess
+    - combined_sensor_risk
+  C:
+    - temperature
+    - vibration_abs
+    - high_temperature
+    - temperature_excess
+    - high_vibration
+    - vibration_excess
+
+random_state: 42
