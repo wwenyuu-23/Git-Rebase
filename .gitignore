@@ -11,3 +11,4 @@ data/cleaned_*.csv
 data_cleaning_output.txt
 saved_model/*.pkl
 saved_model/*.joblib
+data/feature_engineered_*.csv
