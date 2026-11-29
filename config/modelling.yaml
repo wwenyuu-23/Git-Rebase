@@ -89,3 +89,56 @@ feature_sets:
     - vibration_excess
 
 random_state: 42
+
+# ---------------------------------------------------------------------------
+# Model training (Week 7). Initial, UNTUNED settings: scikit-learn defaults made
+# explicit, plus the imbalance handling agreed in the Week 7 plan. Hyperparameter
+# tuning happens in a later branch and overrides these via `params`.
+# random_state is injected from the top-level value where the estimator uses it.
+# ---------------------------------------------------------------------------
+models:
+  logistic_regression:
+    scale: true                       # StandardScaler before the estimator
+    params:
+      C: 1.0                          # regularisation via C (penalty= is deprecated in scikit-learn 1.8)
+      class_weight: balanced
+      solver: lbfgs
+      max_iter: 2000
+  random_forest:
+    scale: false
+    params:
+      n_estimators: 100
+      max_depth: null
+      min_samples_leaf: 1
+      max_features: sqrt
+      class_weight: balanced_subsample
+      n_jobs: -1
+  hist_gradient_boosting:
+    scale: false
+    params:
+      learning_rate: 0.1
+      max_iter: 100
+      max_leaf_nodes: 31
+      min_samples_leaf: 20
+      l2_regularization: 0.0
+      class_weight: balanced
+      early_stopping: false           # automatic early stopping makes a random internal split
+
+baselines:
+  dummy_prior:
+    strategy: prior
+  dummy_stratified:
+    strategy: stratified
+  # threshold_rule: temperature > thresholds.temperature OR vibration_abs > thresholds.vibration
+
+experiment:
+  # Models x feature sets run by the initial experiment.
+  models: [logistic_regression, random_forest, hist_gradient_boosting]
+  feature_sets: [A, B, C]
+  baselines: [dummy_prior, dummy_stratified, threshold_rule]
+  # Fixed, provisional cut-off for threshold-based metrics of probabilistic
+  # models. NOT a tuned decision threshold (that is chosen later on validation).
+  default_threshold: 0.5
+  outputs:
+    results_csv: docs/results/initial_model_comparison.csv
+    figure: docs/figures/initial_model_comparison.png
