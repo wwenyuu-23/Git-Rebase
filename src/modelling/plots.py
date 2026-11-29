@@ -110,10 +110,15 @@ def plot_initial_comparison(results: pd.DataFrame, path: str | Path, threshold: 
                        color=FEATURE_SET_COLOURS[fs], edgecolor=SURFACE, linewidth=1.5, zorder=3)
     rule = val[val.model == "threshold_rule"]
     if not rule.empty:
-        ax.scatter(rule.recall.iloc[0], rule.precision.iloc[0], s=160, marker="*",
-                   color=TEXT_PRIMARY, edgecolor=SURFACE, linewidth=1, zorder=4)
-        ax.annotate("threshold rule", (rule.recall.iloc[0], rule.precision.iloc[0]),
-                    xytext=(8, -4), textcoords="offset points", fontsize=8, color=TEXT_PRIMARY)
+        r_x, r_y = rule.recall.iloc[0], rule.precision.iloc[0]
+        # Hollow star so that model points at the same operating point stay visible.
+        ax.scatter(r_x, r_y, s=420, marker="*", facecolor="none", edgecolor=TEXT_PRIMARY,
+                   linewidth=1.2, zorder=4)
+        models_val = val[val.model.isin(models)]
+        same = ((models_val.recall - r_x).abs() < 0.002) & ((models_val.precision - r_y).abs() < 0.002)
+        note = f"\n+{int(same.sum())} model runs at this point" if same.any() else ""
+        ax.annotate(f"threshold rule{note}", (r_x, r_y), xytext=(12, -14), textcoords="offset points",
+                    fontsize=8, color=TEXT_PRIMARY)
     handles = [plt.Line2D([], [], linestyle="", marker=MODEL_MARKERS[m], color=TEXT_SECONDARY,
                           markersize=7, label=MODEL_LABELS[m]) for m in models]
     handles += [plt.Line2D([], [], linestyle="", marker="s", color=FEATURE_SET_COLOURS[s],
