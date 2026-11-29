@@ -172,3 +172,27 @@ class ThresholdFeatureEngineer(TransformerMixin, BaseEstimator):
     def get_feature_names_out(self, input_features=None):
         check_is_fitted(self, "feature_names_in_")
         return np.asarray([*self.feature_names_in_, *self.ENGINEERED_FEATURES], dtype=object)
+
+
+class ColumnSelector(TransformerMixin, BaseEstimator):
+    """Keep only the given columns, in the given order (e.g. feature set A, B or C)."""
+
+    def __init__(self, columns: Sequence[str]):
+        self.columns = columns
+
+    def fit(self, X, y=None):
+        X = _require_dataframe(X, type(self).__name__)
+        _require_columns(X, list(self.columns), type(self).__name__)
+        self.feature_names_in_ = np.asarray(X.columns, dtype=object)
+        self.n_features_in_ = X.shape[1]
+        return self
+
+    def transform(self, X):
+        check_is_fitted(self, "feature_names_in_")
+        X = _require_dataframe(X, type(self).__name__)
+        _require_columns(X, list(self.columns), type(self).__name__)
+        return X[list(self.columns)].copy()
+
+    def get_feature_names_out(self, input_features=None):
+        check_is_fitted(self, "feature_names_in_")
+        return np.asarray(list(self.columns), dtype=object)
