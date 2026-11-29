@@ -50,7 +50,7 @@ def plot_initial_comparison(results: pd.DataFrame, path: str | Path, threshold: 
     val = results[results["split"] == "validation"]
     train = results[results["split"] == "train"]
 
-    fig, axes = plt.subplots(1, 3, figsize=(17, 5.6), facecolor=SURFACE,
+    fig, axes = plt.subplots(1, 3, figsize=(17, 6.2), facecolor=SURFACE,
                              gridspec_kw={"width_ratios": [1.15, 1.15, 1]})
     bar_h, gap = 0.24, 0.03
 
@@ -68,15 +68,15 @@ def plot_initial_comparison(results: pd.DataFrame, path: str | Path, threshold: 
             ax.text(value + 0.008, y, f"{value:.3f}", va="center", fontsize=8, color=TEXT_PRIMARY)
     prior = val.loc[val.model == "dummy_prior", "pr_auc"]
     if not prior.empty:
-        ax.axvline(prior.iloc[0], color=REFERENCE, linestyle="--", linewidth=1)
-        ax.text(prior.iloc[0] + 0.006, len(models) - 0.45, f"no-skill (dummy prior) {prior.iloc[0]:.3f}",
-                fontsize=8, color=TEXT_SECONDARY)
+        ax.axvline(prior.iloc[0], color=REFERENCE, linestyle="--", linewidth=1,
+                   label=f"No-skill (dummy prior) {prior.iloc[0]:.3f}")
     ax.set_yticks(range(len(models)), [MODEL_LABELS[m] for m in models])
     ax.invert_yaxis()
     ax.set_xlim(0, 1)
     ax.set_xlabel("PR-AUC (average precision), validation", color=TEXT_SECONDARY, fontsize=9)
     _style_axis(ax, "Validation PR-AUC by model and feature set")
-    ax.legend(loc="lower right", frameon=False, fontsize=8, labelcolor=TEXT_PRIMARY)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=2, frameon=False,
+              fontsize=8, labelcolor=TEXT_PRIMARY)
 
     # Panel 2 - train vs validation PR-AUC (gap = overfitting signal).
     ax = axes[1]
@@ -121,10 +121,10 @@ def plot_initial_comparison(results: pd.DataFrame, path: str | Path, threshold: 
     ax.legend(handles=handles, loc="lower left", frameon=False, fontsize=8, labelcolor=TEXT_PRIMARY)
     ax.set_xlim(0, 1.02)
     ax.set_ylim(0, 1.05)
-    ax.set_xlabel("Recall (validation)", color=TEXT_SECONDARY, fontsize=9)
+    ax.set_xlabel(f"Recall (validation, provisional threshold {threshold:g})", color=TEXT_SECONDARY, fontsize=9)
     ax.set_ylabel("Precision (validation)", color=TEXT_SECONDARY, fontsize=9)
     ax.grid(axis="y", color=GRID, linewidth=0.8)
-    _style_axis(ax, f"Validation operating point (provisional threshold {threshold:g})")
+    _style_axis(ax, "Validation precision vs recall")
 
     fig.suptitle("Initial model comparison - untuned models, training and validation splits only (no test data)",
                  x=0.01, ha="left", fontsize=12, color=TEXT_PRIMARY)
