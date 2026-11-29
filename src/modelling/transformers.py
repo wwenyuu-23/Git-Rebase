@@ -103,3 +103,72 @@ class GroupMedianImputer(TransformerMixin, BaseEstimator):
         names = [name for name in self.feature_names_in_
                  if not (self.drop_group and name == self.group_col)]
         return np.asarray(names, dtype=object)
+
+
+class ThresholdFeatureEngineer(TransformerMixin, BaseEstimator):
+    """Recreate the five engineered features of ``02_feature_engineering.ipynb``.
+
+    Stateless: ``fit`` only records the input columns; nothing is learned from
+    the data. The thresholds are the frozen values selected on train/validation
+    in the feature engineering notebook (passed in from config). Formulas are
+    identical to the notebook (Stage 3)::
+
+        high_temperature     = int(temperature > T)
+        temperature_excess   = max(temperature - T, 0)
+        high_vibration       = int(vibration_abs > V)
+        vibration_excess     = max(vibration_abs - V, 0)
+        combined_sensor_risk = high_temperature * high_vibration
+
+    Must run AFTER imputation: a missing temperature would silently compare as
+    "not above the threshold", so missing inputs raise an error instead.
+    """
+
+    ENGINEERED_FEATURES = (
+        "high_temperature", "temperature_excess", "high_vibration",
+        "vibration_excess", "combined_sensor_risk",
+    )
+
+    def __init__(self, temperature_threshold: float, vibration_threshold: float,
+                 temperature_col: str = "temperature", vibration_col: str = "vibration_abs"):
+        self.temperature_threshold = temperature_threshold
+        self.vibration_threshold = vibration_threshold
+        self.temperature_col = temperature_col
+        self.vibration_col = vibration_col
+
+    def fit(self, X, y=None):
+        X = _require_dataframe(X, type(self).__name__)
+        _require_columns(X, [self.temperature_col, self.vibration_col], type(self).__name__)
+        clashes = [name for name in self.ENGINEERED_FEATURES if name in X.columns]
+        if clashes:
+            raise ValueError(f"{type(self).__name__}: input already contains {clashes}.")
+        self.feature_names_in_ = np.asarray(X.columns, dtype=object)
+        self.n_features_in_ = X.shape[1]
+        return self
+
+    def transform(self, X):
+        check_is_fitted(self, "feature_names_in_")
+        X = _require_dataframe(X, type(self).__name__)
+        _require_columns(X, [self.temperature_col, self.vibration_col], type(self).__name__)
+
+        inputs = X[[self.temperature_col, self.vibration_col]]
+        if inputs.isna().any().any():
+            raise ValueError(
+                f"{type(self).__name__}: {self.temperature_col}/{self.vibration_col} contain "
+                "missing values - impute them before engineering features."
+            )
+
+        temperature = X[self.temperature_col]
+        vibration = X[self.vibration_col]
+        T, V = self.temperature_threshold, self.vibration_threshold
+
+        X = X.copy()
+        X["high_temperature"] = (temperature > T).astype(int)
+        X["temperature_excess"] = (temperature - T).clip(lower=0)
+        X["high_vibration"] = (vibration > V).astype(int)
+        X["vibration_excess"] = (vibration - V).clip(lower=0)
+        X["combined_sensor_risk"] = X["high_temperature"] * X["high_vibration"]
+        return X
+
+    def get_feature_names_out(self, input_features=None):
+        check_is_fitted(self, "feature_names_in_")
+        return np.asarray([*self.feature_names_in_, *self.ENGINEERED_FEATURES], dtype=object)
