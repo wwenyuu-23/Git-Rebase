@@ -67,9 +67,14 @@ def main(argv: list[str] | None = None) -> pd.DataFrame:
     with pd.option_context("display.width", 140, "display.float_format", "{:.4f}".format):
         print(f"\nValidation results (provisional threshold {threshold:g} for probabilistic models):")
         print(validation.to_string(index=False))
-    print(f"\nResults: {csv_path.relative_to(REPO_ROOT)}")
-    print(f"Figure:  {fig_path.relative_to(REPO_ROOT)}")
+    print(f"\nResults: {_display(csv_path)}")
+    print(f"Figure:  {_display(fig_path)}")
     return results
+
+
+def _display(path: Path) -> str:
+    """Path relative to the repo when inside it, otherwise the absolute path."""
+    return str(path.relative_to(REPO_ROOT)) if path.is_relative_to(REPO_ROOT) else str(path)
 
 
 if __name__ == "__main__":
