@@ -1,6 +1,6 @@
 # Week 7 Branch Handover
 
-**Status as of 30 Nov 2026.** ✅ = implemented and tested on a branch. 🔲 = planned, **does not exist yet**.
+**Status as of 30 Nov 2026.** ✅ = implemented, tested and merged into `main`. 🔲 = planned, **does not exist yet**.
 
 > **No final model has been selected.** No decision threshold has been tuned, no hyperparameters have been tuned, and
 > the test split has not been used by any model.
@@ -8,9 +8,19 @@
 | Branch | Status |
 |---|---|
 | `feature/week7-modeling-foundation` | ✅ Merged into `main` (PR #8) |
-| `feature/week7-model-training` | ✅ Implemented and tested. **Local only, not pushed yet.** |
-| `feature/week7-model-evaluation` | 🔲 Not started |
+| `feature/week7-model-training` | ✅ Merged into `main` (via PR #10 and PR #11; see note below). All 19 commits are in `main`. |
+| `feature/week7-model-evaluation` | 🔲 Not started. Branch it from the latest `main`. |
 | `feature/week7-final-model` | 🔲 Not started |
+
+> **How the training work reached `main`.**
+> - PR #9 (`main` ← training) was closed without merging.
+> - PR #10 merged the training branch into `feature/week7-modeling-foundation` instead of `main`.
+> - PR #11 (titled "modeling foundation") then merged that branch, including the training commits, into `main`.
+>
+> The result is correct: `main` (`5d55aa7`) has the same contents as the training branch tip (`c87dbb8`), and no commit
+> is duplicated. Only the PR titles are misleading. None of PRs #8–#11 has a recorded GitHub review.
+>
+> **Both week 7 feature branches are now fully merged. Start new work from `main`, not from these branches.**
 
 ---
 
@@ -31,7 +41,7 @@ Leakage-safe data preparation. Full details are in `docs/modelling_data_pipeline
   (temperature > 90, vibration_abs > 80).
 - **`build_preprocessing_pipeline("A" | "B" | "C" | [columns])`:** impute → engineer → select.
 
-### 1.2 Model training (`feature/week7-model-training`) ✅
+### 1.2 Model training (merged) ✅
 
 Full details and limitations are in `docs/model_training.md`.
 
@@ -152,7 +162,7 @@ Rules for reuse:
 ### 1.5 Automated test coverage
 
 `python -m pytest` gives **105 passed, 0 failed, 0 skipped** (Windows 11, Python 3.12.3, pandas 3.0.1, scikit-learn
-1.8.0).
+1.8.0). This was re-run on the updated `main` (`5d55aa7`) after the merges, with the same result.
 
 | Test file | Tests | Covers |
 |---|---|---|
@@ -205,21 +215,23 @@ every pipeline. Everything below is still to do:
 ## 3. Branch dependencies
 
 ```
-main  (includes foundation via PR #8)
- └─ feature/week7-model-training       ✅ built on the foundation; awaiting review and push
-     └─ feature/week7-model-evaluation      🔲 needs the model builders, metrics and fitted pipelines
-         └─ feature/week7-final-model        🔲 needs tuning and evaluation results
+main  (5d55aa7: foundation via PR #8 + model training via PRs #10/#11)
+ └─ feature/week7-model-evaluation      🔲 branch from main; needs the model builders, metrics and fitted pipelines
+     └─ feature/week7-final-model        🔲 needs tuning and evaluation results
 ```
 
 **Integration order:**
 
-1. ✅ Foundation → `main` (PR #8, done).
-2. Model training → review → push → PR → merge.
-3. Branch evaluation from the updated `main` → review → merge.
-4. Branch final-model from the updated `main` → review → merge.
+1. ✅ Foundation → `main` (PR #8).
+2. ✅ Model training → `main` (PR #10 into the foundation branch, then PR #11 into `main`).
+3. Branch evaluation from the updated `main` → review → PR into **`main`** → merge.
+4. Branch final-model from the updated `main` → review → PR into **`main`** → merge.
+
+> **Lesson from PRs #9–#11:** always check that a PR's **base** is `main` before merging. Don't close a correct PR
+> in favour of one with a different base.
 
 **Can start in parallel:** permutation importance and FP/FN analysis only need the fitted pipelines from
-`run_initial_experiments`, so they can start as soon as the model training branch is pushed, even before tuning is
+`run_initial_experiments`, which is now in `main`, so they can start straight away, even before tuning is
 finished.
 
 ---
@@ -230,8 +242,8 @@ Ownership is **TBD**.
 
 | # | Task | Branch | Can be done independently? | Owner |
 |---|---|---|---|---|
-| 1 | Review the model training branch | training | ✅ Yes | TBD |
-| 2 | Hyperparameter tuning (`PredefinedSplit`, search spaces in config) | evaluation | ✅ Yes, once training is merged | TBD |
+| 1 | Post-merge review of the model training code (merged without a recorded GitHub review) | – | ✅ Yes | TBD |
+| 2 | Hyperparameter tuning (`PredefinedSplit`, search spaces in config) | evaluation | ✅ Yes; training is merged | TBD |
 | 3 | PR curves and confusion-matrix plots | evaluation | ✅ Yes; uses `positive_scores` / `evaluate_model` | TBD |
 | 4 | Overfitting analysis (learning and validation curves) | evaluation | ✅ Yes | TBD |
 | 5 | Permutation feature importance | evaluation | ✅ Yes; uses the fitted pipelines | TBD |
@@ -285,11 +297,11 @@ in Git history and they can walk through their own code.
 - [x] Results CSV and figure generated (`docs/results/`, `docs/figures/`)
 - [x] Tests written and passing (105 total)
 - [x] Documentation (`docs/model_training.md`, this handover)
-- [ ] Reviewed and approved
-- [ ] Synchronised with the latest `main`
-- [ ] Pushed
-- [ ] Pull request opened
-- [ ] Approved and merged
+- [x] Pushed
+- [x] Pull request (#9 closed unmerged; #10 merged into the foundation branch)
+- [x] Merged into `main` (via PR #11)
+- [x] Tests pass on `main` after the merge (105)
+- [ ] Post-merge code review by a second member (no GitHub review was recorded)
 
 ### B: `feature/week7-model-evaluation`
 - [ ] Branch created from updated `main`
