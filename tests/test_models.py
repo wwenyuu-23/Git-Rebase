@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 from sklearn.base import clone
@@ -29,9 +31,13 @@ def test_required_settings(config):
     assert hgb.class_weight == "balanced" and hgb.early_stopping is False and hgb.random_state == 42
 
 
-def test_logistic_regression_does_not_use_deprecated_penalty(config):
-    lr = build_estimator("logistic_regression", config)
-    assert lr.get_params()["penalty"] == "deprecated"
+def test_logistic_regression_does_not_set_penalty(config):
+    """`penalty=` is deprecated in scikit-learn 1.8, so regularisation is set via C only.
+    Checked without relying on the installed version's default for `penalty`."""
+    assert "penalty" not in config["models"]["logistic_regression"]["params"]
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message=".*penalty.*")
+        build_estimator("logistic_regression", config).fit([[0.0], [1.0]], [0, 1])
 
 
 def test_only_logistic_regression_is_scaled(config):
