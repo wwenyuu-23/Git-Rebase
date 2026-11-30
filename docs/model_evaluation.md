@@ -1,14 +1,12 @@
 # Model Evaluation (Week 7)
 
-Branch: `feature/week7-model-evaluation` · Notebook: `notebooks/04_model_evaluation.ipynb`
-
-| Stage | Content | Status |
+| Stage | Branch · notebook | Status |
 |---|---|---|
-| 2 | Permutation feature importance (this document) | ✅ Done; feature set D added by group decision |
-| 3 | PR curves, confusion matrices, overfitting, error analysis | 🔲 After Stage 2 review |
-| 4 | Final comparison, decision threshold, recommendation, one-time test evaluation | 🔲 After Stage 3 review |
+| 2 | Permutation feature importance · `feature/week7-model-evaluation` · `notebooks/04_model_evaluation.ipynb` | ✅ Done; feature set D added by group decision |
+| 3 | Tuning, PR curves, confusion matrices, overfitting, error analysis · `feature/week7-model-tuning` · `notebooks/05_model_tuning_evaluation.ipynb` | ✅ Done (see the Stage 3 section below) |
+| 4 | Decision threshold, final model, one-time test evaluation, saving | 🔲 Another group member |
 
-The test split is **not used** anywhere in this branch so far.
+The test split is **not used** anywhere in Stages 2 and 3.
 
 ---
 
@@ -226,3 +224,171 @@ information (section 4). Sets A, B and C are kept unchanged for comparison.
 ### Group decision: scikit-learn version
 - **Decided:** use the newest release, **scikit-learn 1.9.1**, pinned in `requirements.txt`. Every team member should
   run `pip install -r requirements.txt` before producing results.
+
+---
+
+## Stage 3 — Hyperparameter tuning and evaluation
+
+Notebook: `notebooks/05_model_tuning_evaluation.ipynb` (about 6–10 min). New code: `src/modelling/tuning.py` and
+`src/modelling/diagnostics.py`, tested by `tests/test_tuning.py` (8 tests) and `tests/test_diagnostics.py` (4 tests).
+Settings are in `config/modelling.yaml` → `tuning`. Environment: Python 3.14.2, scikit-learn 1.9.1, `random_state = 42`.
+
+### 1. Why tuning was necessary
+The initial models used library defaults. Under chronological CV, untuned Random Forest scored **0.9998** PR-AUC on
+its own training rows but **0.595** on held-out folds: it memorised the training data. Gradient Boosting had a
+moderate gap (0.710 vs 0.603). Tuning looks for settings that predict *later* readings well.
+
+### 2. How TimeSeriesSplit was used
+- `TimeSeriesSplit(n_splits=5, gap=0)` on the **training split only** (70,000 readings, 1 Jan – 18 Feb, verified in
+  time order with no duplicate timestamps).
+- Each fold fits on all earlier readings (11,670 → 58,334) and scores the next 11,666 (≈ 8 days). Maintenance
+  rates in the scoring blocks are 19.1–20.2%.
+- The full pipeline (impute → engineer → select → [scale] → model) is refitted inside every fold. A test checks that
+  each fold's imputer learns its medians from that fold's rows only.
+- `gap = 0` is justified: labels are not carried over between a machine's consecutive readings. After a maintenance
+  reading the next reading needs maintenance 20.2% of the time, vs 19.5% after a normal one.
+- Validation (18 Feb – 1 Mar) was used only **after** tuning, to compare tuned and original models. The test split
+  was not used.
+- Tuning was done on **feature set D**. The tuned settings were then re-fitted on A, B and C as a robustness check.
+
+| Model | Search | Space | Best settings |
+|---|---|---|---|
+| Logistic Regression | grid, 4 configs | `C` ∈ {0.01, 0.1, 1, 10} | `C = 10` |
+| Random Forest | randomized, 20 of 288 | `n_estimators`, `max_depth`, `min_samples_leaf`, `min_samples_split`, `max_features` | 300 trees, `max_depth = 5`, `min_samples_leaf = 20`, `min_samples_split = 10`, `max_features = 1.0` |
+| Gradient Boosting | randomized, 16 of 54 | `learning_rate`, `max_iter`, `max_leaf_nodes`, `min_samples_leaf` | `learning_rate = 0.05`, 100 rounds, 15 leaves, `min_samples_leaf = 100` |
+
+With 4 features, `max_features = sqrt` equals 0.5 (2 features), so only `sqrt` and 1.0 were searched. Class
+weighting is unchanged, and Gradient Boosting's `early_stopping=False` is kept, because early stopping would carve
+out a random, non-chronological split.
+
+### 3–5. Tuned vs original (feature set D)
+
+| Model | Version | Train PR-AUC | CV PR-AUC (± SD) | **Validation PR-AUC** | Val precision @0.5 | Val recall @0.5 | Val F1 @0.5 | Val FP | Val FN |
+|---|---|---|---|---|---|---|---|---|---|
+| Logistic Regression | original | 0.595 | 0.594 ± 0.004 | 0.6013 | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
+| Logistic Regression | tuned | 0.595 | 0.594 ± 0.004 | 0.6012 | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
+| Random Forest | original | **0.9996** | 0.595 ± 0.005 | 0.6046 | 0.758 | 0.437 | 0.554 | 421 | 1,699 |
+| Random Forest | tuned | 0.616 | 0.607 ± 0.007 | **0.6217** | 0.998 | 0.412 | 0.583 | 2 | 1,775 |
+| Gradient Boosting | original | 0.666 | 0.603 ± 0.010 | 0.6183 | 0.928 | 0.415 | 0.574 | 97 | 1,765 |
+| Gradient Boosting | tuned | 0.630 | 0.606 ± 0.008 | **0.6232** | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
+| Threshold rule | – | – | – | – | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
+
+**Random Forest overfitting.**
+- **The fix:** tree depth is the decisive setting. Average gap by depth across the sampled configurations:
+
+  | `max_depth` | 5 | 10 | 20 | None |
+  |---|---|---|---|---|
+  | Overfitting gap | 0.016 | 0.068 | 0.156 | 0.193 |
+
+  Held-out PR-AUC is 0.606 at depths 5 and 10, and 0.602 at 20 or unlimited. Larger leaves help somewhat; the
+  other settings change PR-AUC by ≤ 0.002.
+- **The result:** the train–validation gap fell from **+0.395 to −0.006**, while validation PR-AUC *rose* by
+  **0.017**.
+
+**Logistic Regression** did not improve: `C` changes CV PR-AUC by ≤ 0.001, and it never overfitted.
+
+**Gradient Boosting** improved slightly (+0.005 validation PR-AUC), and its gap fell from 0.048 to 0.007. A smaller
+learning rate and smaller trees reduce memorisation.
+
+All fit times are under 3 s. Every searched configuration is in `docs/results/tuning_cv_results.csv`, and the
+comparison table is in `docs/results/tuned_vs_original_comparison.csv`.
+
+### 6. Best tuned configuration on validation
+
+| Validation PR-AUC (tuned settings) | A | B | C | D |
+|---|---|---|---|---|
+| Logistic Regression | 0.501 | 0.601 | 0.601 | 0.601 |
+| Random Forest | **0.624** | 0.622 | 0.622 | 0.622 |
+| Gradient Boosting | 0.620 | **0.623** | **0.623** | **0.623** |
+
+- **Strongest models:** tuned Gradient Boosting (0.623 on B/C/D) and tuned Random Forest (0.622–0.624). The
+  difference (≤ 0.003) is smaller than the CV fold-to-fold spread (±0.007), so the two are practically tied.
+- **Feature set D** matches B and C with 4 columns.
+- **Logistic Regression** needs the engineered flags (A: 0.501).
+
+Source: `docs/results/tuned_feature_set_comparison.csv`.
+
+### 7. What the PR curves reveal
+(`docs/figures/pr_curves_original_vs_tuned.png`, `pr_curves_feature_sets.png`)
+- **Every model reaches precision 1.0 up to recall ≈ 0.41, which is exactly the threshold rule's operating point.**
+  Every model ranks the high-temperature and high-vibration readings first.
+- **Beyond that point precision collapses.** For tuned Gradient Boosting:
+
+  | Recall | 0.45 | 0.50 | 0.60 | 0.80 |
+  |---|---|---|---|---|
+  | Precision | 0.73 | 0.54 | 0.38 | 0.24 |
+
+  No-skill precision is 0.20.
+- **Tuning improves this region.** At recall 0.5, Random Forest's precision rises from 0.49 to 0.54 and Gradient
+  Boosting's from 0.53 to 0.54. That is where the PR-AUC gains come from.
+- At high precision, no model catches more than the rule.
+
+### 8. What the confusion matrices reveal (provisional cut-off 0.5, diagnostic only)
+(`docs/figures/confusion_matrices_validation.png`)
+- **Tuning makes the tree models more cautious.**
+  - Random Forest: false alarms 421 → 2, missed cases 1,699 → 1,775.
+  - Gradient Boosting: false alarms 97 → 0, missed cases 1,765 → 1,778.
+- **At 0.5, tuned Gradient Boosting and Logistic Regression make exactly the rule's predictions.**
+- **The original Random Forest's extra catches came at a high price:** 79 more correct alerts for 421 false alarms,
+  about 5 unnecessary inspections per extra catch.
+- **Every model misses about 59% of maintenance cases at 0.5.** Choosing a different cut-off is a Stage 4 decision.
+
+### 9. Was overfitting reduced?
+(`docs/figures/overfitting_gaps.png`, `random_forest_complexity.png`)
+- **Yes.**
+
+  | Model | Train − validation gap, original → tuned |
+  |---|---|
+  | Random Forest | +0.395 → −0.006 |
+  | Gradient Boosting | +0.048 → +0.007 |
+  | Logistic Regression | −0.006 (unchanged) |
+
+- **In the Random Forest search, deeper trees only help memorisation.** The in-fold training score rises from 0.62
+  (depth 5) to 0.79 (unlimited), while the held-out score stays flat at 0.60–0.61.
+- A small gap means the training, CV and validation scores agree. It is not a guarantee for the test period.
+
+### 10. What the error analysis reveals
+(`docs/results/validation_error_analysis.csv`, `docs/figures/error_analysis_sensor_space.png`)
+- **Every missed maintenance case of every model has temperature ≤ 90 and vibration_abs ≤ 80.** Every reading above
+  either threshold is caught.
+- **Tuned Gradient Boosting and the rule make identical errors.** Neither catches anything the other misses.
+- **Missed cases look like healthy readings.** Their median temperature is 75.0 °C and median vibration_abs 50.3,
+  while caught cases have a median temperature of 91.8 °C.
+- **22% of missed cases had an originally missing temperature**, against 14% of all readings and 4% of caught cases.
+  An imputed temperature (about 75 °C) can never exceed 90 °C, so hot readings with a missing temperature cannot be
+  detected.
+- **False alarms of the untuned models were in the normal range:**
+  - Random Forest: 421, median 75 °C. These are memorised noise rather than a sensor pattern.
+  - Gradient Boosting: 97, with higher vibration (median 64).
+  
+  Tuning removed them. The tuned Random Forest's 2 false alarms are at exactly 90.0 °C, the rule's boundary.
+- **Diagnostic only, never model inputs:** among missed cases, 79% have `machine_status = 2`, 63% a non-Normal
+  `failure_type`, 19% `predicted_remaining_life < 20` and 8% `anomaly_flag = 1`. Their label comes from conditions the
+  five sensors do not show.
+- **Errors are spread across machines:** the missed-case rate per machine ranges from 8.6% to 16.0% (SD 0.019).
+
+**Operational meaning:**
+- **False negatives** leave machines that need maintenance running. With sensors alone, about 59% of maintenance
+  cases are invisible at high precision.
+- **False positives** cost unnecessary inspections. Raising recall beyond 41% costs roughly one false alarm per
+  correct alert at recall 0.5, and more after that.
+
+### 11. Limitations
+1. **One validation window, small margins.** Differences between the tuned tree models (≤ 0.003) are within the CV
+   noise.
+2. **Randomized search:** 20 of 288 (Random Forest) and 16 of 54 (Gradient Boosting) combinations. The top Random
+   Forest configurations were already tied (0.6067–0.6069).
+3. **Tuned on set D only.** The other sets reuse D's settings.
+4. **Validation is now slightly optimistic,** because it has informed several decisions (set D, tuned vs original).
+   The test split remains the independent check.
+5. **About 59% of maintenance cases have no sensor signal**, which caps any sensor-only model on this data.
+6. **Model reliance and errors are described, not their causes.** The vibration unit and sign are unconfirmed.
+
+### Information for Stage 4 (validation-based recommendation, not a final decision)
+- **Candidates:**
+  - tuned Gradient Boosting or tuned Random Forest on **set D**, which are tied;
+  - Logistic Regression, as the simplest and most interpretable option.
+- **The main decision is the cut-off.** At precision 1.0 every model equals the rule (recall 0.41). Higher recall
+  requires accepting false alarms (see section 7), so the group must decide how many unnecessary inspections per
+  extra catch are acceptable.
+- **Untested idea:** adding `temperature_missing` as a feature may reduce the misses caused by imputed temperatures.
