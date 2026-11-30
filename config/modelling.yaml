@@ -142,3 +142,64 @@ experiment:
   outputs:
     results_csv: docs/results/initial_model_comparison.csv
     figure: docs/figures/initial_model_comparison.png
+
+# ---------------------------------------------------------------------------
+# Permutation feature importance (Week 7 model evaluation). Computed on the
+# VALIDATION split only, for the fitted pipelines of the initial experiment.
+# ---------------------------------------------------------------------------
+evaluation:
+  # Extra candidate feature sets for the evaluation stage. Kept OUTSIDE
+  # `feature_sets` because that section must stay identical to the feature
+  # engineering notebook (A/B/C), and the initial experiment stays at 12 pipelines.
+  # D = group decision after the Stage 2 importance review: drop the three
+  # engineered features that added no information (temperature_excess,
+  # vibration_excess, combined_sensor_risk). See docs/model_evaluation.md.
+  candidate_feature_sets:
+    D:
+      - temperature
+      - vibration_abs
+      - high_temperature
+      - high_vibration
+
+tuning:
+  # Stage 3 hyperparameter tuning. Chronological CV on the TRAINING split only;
+  # the validation split is used afterwards to compare tuned vs original models.
+  feature_set: D                      # agreed candidate set (evaluation.candidate_feature_sets)
+  scoring: average_precision          # PR-AUC
+  cv:
+    n_splits: 5                       # sklearn TimeSeriesSplit: each fold trains on all earlier readings
+    gap: 0                            # readings are 1 min apart fleet-wide; labels are not persistent (EDA)
+  search:
+    logistic_regression:
+      method: grid
+      params:
+        C: [0.01, 0.1, 1.0, 10.0]
+    random_forest:
+      method: random
+      n_iter: 20                      # 20 of 216 combinations, sampled with random_state
+      params:
+        n_estimators: [200, 300, 500]
+        max_depth: [5, 10, 20, null]
+        min_samples_leaf: [10, 20, 50, 100]
+        min_samples_split: [10, 20, 50]
+        max_features: [sqrt, 1.0]     # with 4 features, sqrt == 0.5 == 2 features per split
+    hist_gradient_boosting:
+      method: random
+      n_iter: 16                      # 16 of 54 combinations
+      params:
+        learning_rate: [0.05, 0.1]
+        max_iter: [100, 200, 300]
+        max_leaf_nodes: [7, 15, 31]
+        min_samples_leaf: [20, 50, 100]
+  outputs:
+    cv_results_csv: docs/results/tuning_cv_results.csv
+    comparison_csv: docs/results/tuned_vs_original_comparison.csv
+    feature_set_csv: docs/results/tuned_feature_set_comparison.csv
+    errors_csv: docs/results/validation_error_analysis.csv
+
+importance:
+  scoring: average_precision          # PR-AUC, the project's main metric
+  n_repeats: 20                       # shuffles per feature; mean and spread are reported
+  outputs:
+    summary_csv: docs/results/permutation_importance_summary.csv
+    repeats_csv: docs/results/permutation_importance_repeats.csv

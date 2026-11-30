@@ -14,5 +14,7 @@ models        Build model and baseline pipelines (preprocessing + estimator).
 metrics       PR-AUC, ROC-AUC, precision, recall, F1 and confusion counts.
 training      Fit pipelines on train and record train/validation metrics.
 plots         Figures for the model experiments.
+importance    Permutation feature importance of fitted pipelines (raw-input
+              and model-input levels) on the validation split.
 run_training  Command-line entry point: ``python -m src.modelling.run_training``.
 """
