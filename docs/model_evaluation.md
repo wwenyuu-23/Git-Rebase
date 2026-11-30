@@ -4,7 +4,7 @@ Branch: `feature/week7-model-evaluation` · Notebook: `notebooks/04_model_evalua
 
 | Stage | Content | Status |
 |---|---|---|
-| 2 | Permutation feature importance (this document) | ✅ Done; awaiting group review |
+| 2 | Permutation feature importance (this document) | ✅ Done; feature set D added by group decision |
 | 3 | PR curves, confusion matrices, overfitting, error analysis | 🔲 After Stage 2 review |
 | 4 | Final comparison, decision threshold, recommendation, one-time test evaluation | 🔲 After Stage 3 review |
 
@@ -17,12 +17,13 @@ The test split is **not used** anywhere in this branch so far.
 ### 1. How to reproduce
 
 ```bash
-python -m pytest tests/test_importance.py        # 13 tests, about 15 s
-jupyter nbconvert --to notebook --execute notebooks/04_model_evaluation.ipynb   # about 4 min
+python -m pytest tests/test_importance.py tests/test_evaluation.py   # 18 tests, about 25 s
+jupyter nbconvert --to notebook --execute notebooks/04_model_evaluation.ipynb   # about 5 min
 ```
 
-The notebook re-fits the existing 12 pipelines once with `run_initial_experiments()` (training split only), then
-measures importance on the validation split.
+The notebook re-fits the existing 12 pipelines once with `run_initial_experiments()` (training split only), trains
+feature set D with `train_candidate_feature_sets()` (section 7), then measures importance on the validation split
+for 12 experiments (3 models × sets A, B, C, D).
 
 **Environment:** Python 3.14.2, scikit-learn 1.9.0, pandas 3.0.3, numpy 2.4.6 (recorded in
 `docs/results/model_evaluation_environment.json`). Every number below comes from this environment.
@@ -33,11 +34,11 @@ The re-fit reproduces the teammate's scikit-learn 1.8 results:
 
 `docs/results/initial_model_comparison.csv` is left unchanged.
 
-| Validation PR-AUC (this environment) | A | B | C |
-|---|---|---|---|
-| Logistic Regression | 0.5012 | 0.6013 | 0.6013 |
-| Random Forest | 0.6074 | 0.6047 | 0.6047 |
-| HistGradientBoosting | 0.6157 | 0.6183 | 0.6183 |
+| Validation PR-AUC (this environment) | A | B | C | D |
+|---|---|---|---|---|
+| Logistic Regression | 0.5012 | 0.6013 | 0.6013 | 0.6013 |
+| Random Forest | 0.6074 | 0.6047 | 0.6047 | 0.6046 |
+| HistGradientBoosting | 0.6157 | 0.6183 | 0.6183 | 0.6183 |
 
 ### 2. Method
 
@@ -115,15 +116,15 @@ Figures, all in `docs/figures/`:
 
 | Figure | What it shows |
 |---|---|
-| `importance_logistic_regression.png` | Logistic Regression, model-input level, sets A/B/C |
-| `importance_random_forest.png` | Random Forest, model-input level, sets A/B/C |
-| `importance_hist_gradient_boosting.png` | HistGradientBoosting, model-input level, sets A/B/C |
+| `importance_logistic_regression.png` | Logistic Regression, model-input level, sets A–D |
+| `importance_random_forest.png` | Random Forest, model-input level, sets A–D |
+| `importance_hist_gradient_boosting.png` | HistGradientBoosting, model-input level, sets A–D |
 | `importance_algorithm_comparison.png` | The three algorithms on set B, both levels |
-| `importance_feature_set_comparison.png` | Sets A/B/C compared at the raw-input level |
+| `importance_feature_set_comparison.png` | Sets A–D compared at the raw-input level |
 
 Tables, in `docs/results/`:
-- `permutation_importance_summary.csv`: 126 rows of mean, SD, min, max, rank and baseline score.
-- `permutation_importance_repeats.csv`: 2,520 individual shuffles.
+- `permutation_importance_summary.csv`: 162 rows of mean, SD, min, max, rank and baseline score (sets A–D).
+- `permutation_importance_repeats.csv`: 3,240 individual shuffles.
 
 ### 4. Findings
 
@@ -161,11 +162,66 @@ Tables, in `docs/results/`:
 5. **Metric-specific.** Rankings are for PR-AUC. A recall-at-threshold metric could rank features differently.
 6. **Environment-specific.** The tree models' values can shift slightly with other scikit-learn versions.
 
-### 6. Questions for group review before Stage 3
+### 6. Limitation specific to feature set D
 
-- Are the two-level method and the "reliably positive" rule acceptable for the report?
-- Should `temperature_excess`, `vibration_excess` and `combined_sensor_risk` be dropped from the final candidate
-  feature set, given that they add no information? This would leave temperature, vibration_abs, high_temperature and
-  high_vibration.
-- The group needs to agree whether everyone uses scikit-learn 1.9.0, or pins one version in `requirements.txt`, so
-  that final numbers match across machines.
+D was chosen by looking at **validation** importance, so its validation score is slightly optimistic. The untouched
+test split gives the independent check in Stage 4.
+
+---
+
+## 7. Group decision: feature set D
+
+**Decision:** test a reduced **feature set D** = `temperature`, `vibration_abs`, `high_temperature`,
+`high_vibration`. It drops `temperature_excess`, `vibration_excess` and `combined_sensor_risk`, which added no
+information (section 4). Sets A, B and C are kept unchanged for comparison.
+
+**Implementation:**
+- D lives in `config/modelling.yaml` under `evaluation.candidate_feature_sets`, **not** under `feature_sets`. That
+  section must stay identical to the feature engineering notebook, and a test enforces this. The initial experiment
+  (`run_initial_experiments`, 12 pipelines) is unchanged.
+- `src/modelling/evaluation.py` (`train_candidate_feature_sets`) trains D with the same `build_model_pipeline`,
+  training-only fit and `evaluate_trained` metrics.
+- `tests/test_evaluation.py` (5 tests) checks four things:
+  - D's exact columns,
+  - rejection of leakage columns and of label clashes,
+  - that every model receives exactly D,
+  - that the results format and splits match the initial experiment (train and validation only).
+
+**Results (validation):**
+
+| Model | PR-AUC B (7 cols) | PR-AUC D (4 cols) | F1 @0.5 B | F1 @0.5 D |
+|---|---|---|---|---|
+| Logistic Regression | 0.6013 | 0.6013 | 0.5822 | 0.5822 |
+| Random Forest | 0.6047 | 0.6046 | 0.5555 | 0.5542 |
+| HistGradientBoosting | 0.6183 | 0.6183 | 0.5735 | 0.5735 |
+
+**Importance on D (model-input level, all reliably positive except the ≈ 0 values):**
+
+| Model | temperature | vibration_abs | high_temperature | high_vibration |
+|---|---|---|---|---|
+| Logistic Regression | 0.001 | −0.001 | **0.225** | **0.236** |
+| Random Forest | **0.163** | 0.050 | 0.049 | 0.022 |
+| HistGradientBoosting | 0.016 | 0.000 | **0.370** | **0.082** |
+
+**Why D is preferred as a candidate:**
+1. **Same performance as B with 4 inputs instead of 7.** It is simpler to explain, maintain and deploy.
+2. **Clearer importances.** With fewer substitute columns, the substitution gap for the temperature family falls:
+
+   | Temperature family | Gap on B | Gap on D |
+   |---|---|---|
+   | Logistic Regression | 0.191 | 0.031 |
+   | Random Forest | 0.235 | 0.129 |
+
+   Individual importances are therefore closer to each sensor's real contribution.
+3. **No sensor information lost.** Raw-input importance of temperature and vibration on D is the same as on B for
+   the trees. Logistic Regression shares it more evenly (temperature 0.256, vibration_abs 0.216) at the same PR-AUC.
+
+**Effect on later stages:**
+- Stage 3 (PR curves, confusion matrices, overfitting, error analysis) covers **12 experiments**: 3 models × A, B,
+  C, D.
+- Stage 4 compares D with the other sets when recommending the final model. If D ties with B, D is preferred
+  because it is simpler.
+
+### Open question for the group
+- Should everyone use scikit-learn 1.9.0 (or pin one version in `requirements.txt`), so that the final numbers match
+  across machines?
