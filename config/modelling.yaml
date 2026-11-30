@@ -142,3 +142,14 @@ experiment:
   outputs:
     results_csv: docs/results/initial_model_comparison.csv
     figure: docs/figures/initial_model_comparison.png
+
+# ---------------------------------------------------------------------------
+# Permutation feature importance (Week 7 model evaluation). Computed on the
+# VALIDATION split only, for the fitted pipelines of the initial experiment.
+# ---------------------------------------------------------------------------
+importance:
+  scoring: average_precision          # PR-AUC, the project's main metric
+  n_repeats: 20                       # shuffles per feature; mean and spread are reported
+  outputs:
+    summary_csv: docs/results/permutation_importance_summary.csv
+    repeats_csv: docs/results/permutation_importance_repeats.csv
