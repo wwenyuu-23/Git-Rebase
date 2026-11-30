@@ -141,5 +141,6 @@ skips.
    an ablation can test whether flagging these rows helps.
 6. **Outputs are pandas DataFrames.** Any later step (for example `StandardScaler`) should use
    `set_output(transform="pandas")` so feature names survive into permutation importance.
-7. **Versions are not pinned yet.** scikit-learn 1.8 deprecates `LogisticRegression(penalty=...)`; model code should use
+7. **scikit-learn is pinned to 1.9.1** in `requirements.txt` (group decision); other packages are not pinned yet.
+   From scikit-learn 1.8, `LogisticRegression(penalty=...)` is deprecated; model code should use
    `C` / `l1_ratio`.
