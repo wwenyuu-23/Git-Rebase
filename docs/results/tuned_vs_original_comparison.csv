@@ -1,0 +1,8 @@
+model,version,feature_set,train_pr_auc,cv_pr_auc,cv_pr_auc_std,val_pr_auc,val_roc_auc,val_precision,val_recall,val_f1,val_fp,val_fn,fit_seconds,settings
+logistic_regression,original,D,0.5951,0.5941,0.0042,0.6013,0.7022,1.0,0.4107,0.5822,0,1778,0.0634,{}
+logistic_regression,tuned,D,0.5951,0.5942,0.0044,0.6012,0.702,1.0,0.4107,0.5822,0,1778,0.0612,"{""C"": 10.0}"
+random_forest,original,D,0.9996,0.5953,0.0052,0.6046,0.7081,0.7579,0.4369,0.5542,421,1699,1.7808,{}
+random_forest,tuned,D,0.6161,0.6069,0.0069,0.6217,0.7268,0.9984,0.4117,0.583,2,1775,2.432,"{""n_estimators"": 300, ""min_samples_split"": 10, ""min_samples_leaf"": 20, ""max_features"": 1.0, ""max_depth"": 5}"
+hist_gradient_boosting,original,D,0.6658,0.6025,0.0095,0.6183,0.7227,0.9281,0.415,0.5735,97,1765,0.6107,{}
+hist_gradient_boosting,tuned,D,0.6303,0.6059,0.008,0.6232,0.729,1.0,0.4107,0.5822,0,1778,0.5706,"{""min_samples_leaf"": 100, ""max_leaf_nodes"": 15, ""max_iter"": 100, ""learning_rate"": 0.05}"
+threshold_rule,rule,rule,,,,,,1.0,0.4107,0.5822,0,1778,,

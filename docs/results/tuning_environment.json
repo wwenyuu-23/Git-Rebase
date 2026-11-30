@@ -1,0 +1,31 @@
+{
+  "python": "3.14.2",
+  "scikit-learn": "1.9.1",
+  "pandas": "3.0.3",
+  "numpy": "2.4.6",
+  "random_state": 42,
+  "cv": {
+    "n_splits": 5,
+    "gap": 0
+  },
+  "feature_set": "D",
+  "scoring": "average_precision",
+  "best_params": {
+    "random_forest": {
+      "n_estimators": 300,
+      "min_samples_split": 10,
+      "min_samples_leaf": 20,
+      "max_features": 1.0,
+      "max_depth": 5
+    },
+    "logistic_regression": {
+      "C": 10.0
+    },
+    "hist_gradient_boosting": {
+      "min_samples_leaf": 100,
+      "max_leaf_nodes": 15,
+      "max_iter": 100,
+      "learning_rate": 0.05
+    }
+  }
+}

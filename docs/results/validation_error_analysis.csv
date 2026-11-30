@@ -1,0 +1,29 @@
+sensor_region,TP,FP,FN,TN,model,version
+both high,23,0,0,0,logistic_regression,original
+high temperature only,879,0,0,0,logistic_regression,original
+high vibration only,337,0,0,0,logistic_regression,original
+normal range,0,0,1778,11983,logistic_regression,original
+both high,23,0,0,0,logistic_regression,tuned
+high temperature only,879,0,0,0,logistic_regression,tuned
+high vibration only,337,0,0,0,logistic_regression,tuned
+normal range,0,0,1778,11983,logistic_regression,tuned
+both high,23,0,0,0,random_forest,original
+high temperature only,879,0,0,0,random_forest,original
+high vibration only,337,0,0,0,random_forest,original
+normal range,79,421,1699,11562,random_forest,original
+both high,23,0,0,0,random_forest,tuned
+high temperature only,879,0,0,0,random_forest,tuned
+high vibration only,337,0,0,0,random_forest,tuned
+normal range,3,2,1775,11981,random_forest,tuned
+both high,23,0,0,0,hist_gradient_boosting,original
+high temperature only,879,0,0,0,hist_gradient_boosting,original
+high vibration only,337,0,0,0,hist_gradient_boosting,original
+normal range,13,97,1765,11886,hist_gradient_boosting,original
+both high,23,0,0,0,hist_gradient_boosting,tuned
+high temperature only,879,0,0,0,hist_gradient_boosting,tuned
+high vibration only,337,0,0,0,hist_gradient_boosting,tuned
+normal range,0,0,1778,11983,hist_gradient_boosting,tuned
+both high,23,0,0,0,threshold_rule,rule
+high temperature only,879,0,0,0,threshold_rule,rule
+high vibration only,337,0,0,0,threshold_rule,rule
+normal range,0,0,1778,11983,threshold_rule,rule

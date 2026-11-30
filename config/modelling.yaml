@@ -176,7 +176,7 @@ tuning:
         C: [0.01, 0.1, 1.0, 10.0]
     random_forest:
       method: random
-      n_iter: 20                      # 20 of 216 combinations, sampled with random_state
+      n_iter: 20                      # 20 of 288 combinations, sampled with random_state
       params:
         n_estimators: [200, 300, 500]
         max_depth: [5, 10, 20, null]
@@ -196,6 +196,31 @@ tuning:
     comparison_csv: docs/results/tuned_vs_original_comparison.csv
     feature_set_csv: docs/results/tuned_feature_set_comparison.csv
     errors_csv: docs/results/validation_error_analysis.csv
+
+final_model:
+  # FROZEN (Stage 4) on the validation split, before the test split was used.
+  # Rules fixed in advance (see notebooks/06_final_model.ipynb):
+  #  - model: highest validation PR-AUC among tuned models on set D; if the top two
+  #    differ by < 0.005 (below CV fold SD ~0.007), prefer the simpler/faster one.
+  #    Result: hist_gradient_boosting 0.6232 vs random_forest 0.6217 -> tie ->
+  #    Gradient Boosting (also simpler: 100 x 15-leaf trees vs 300 depth-5 trees).
+  #  - threshold: maximise validation F1; placed at the midpoint of the score gap
+  #    between the lowest flagged (0.9963) and highest unflagged (0.4963) reading.
+  #  - no refit on train + validation (the threshold belongs to this fitted model).
+  model: hist_gradient_boosting
+  feature_set: D
+  params:                             # from Stage 3 tuning (docs/results/tuning_environment.json)
+    learning_rate: 0.05
+    max_iter: 100
+    max_leaf_nodes: 15
+    min_samples_leaf: 100
+  decision_threshold: 0.7463          # alert if P(maintenance) >= this value
+  selection_tie_margin: 0.005
+  artifacts:
+    model: saved_model/final_model.joblib        # git-ignored binary
+    metadata: saved_model/model_metadata.json    # committed
+  outputs:
+    test_results_csv: docs/results/final_model_test_results.csv
 
 importance:
   scoring: average_precision          # PR-AUC, the project's main metric
