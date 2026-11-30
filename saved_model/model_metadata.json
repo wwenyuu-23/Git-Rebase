@@ -1,0 +1,78 @@
+{
+  "model": "hist_gradient_boosting",
+  "feature_set": "D",
+  "model_columns": [
+    "temperature",
+    "vibration_abs",
+    "high_temperature",
+    "high_vibration"
+  ],
+  "required_input_columns": [
+    "machine_id",
+    "temperature",
+    "vibration",
+    "vibration_abs",
+    "humidity",
+    "pressure",
+    "energy_consumption",
+    "temperature_missing"
+  ],
+  "params": {
+    "learning_rate": 0.05,
+    "max_iter": 100,
+    "max_leaf_nodes": 15,
+    "min_samples_leaf": 100
+  },
+  "decision_threshold": 0.7463,
+  "pipeline_steps": [
+    "impute",
+    "engineer",
+    "select",
+    "model"
+  ],
+  "scikit_learn_version": "1.9.1",
+  "random_state": 42,
+  "saved_at_utc": "2026-11-30T06:15:01Z",
+  "model_file": "final_model.joblib",
+  "trained_on": {
+    "split": "train",
+    "rows": 70000,
+    "from": "2025-01-01 00:00:00",
+    "to": "2025-02-18 14:39:00"
+  },
+  "selection_rules": {
+    "model": "highest validation PR-AUC among tuned set-D models; ties (< 0.005) -> simpler/faster model",
+    "threshold": "maximise validation F1; midpoint of the score gap",
+    "refit": "none (threshold belongs to the model fitted on the training split)",
+    "frozen_in_commit": "7b4766a (pushed before the test split was used)"
+  },
+  "validation_metrics": {
+    "pr_auc": 0.6231815198539915,
+    "roc_auc": 0.7290215248311531,
+    "precision": 1.0,
+    "recall": 0.41067285382830626,
+    "f1": 0.5822368421052632,
+    "tp": 1239,
+    "fp": 0,
+    "fn": 1778,
+    "tn": 11983,
+    "alert_rate": 0.0826,
+    "positives": 3017,
+    "n_rows": 15000
+  },
+  "test_metrics": {
+    "pr_auc": 0.6157511273113202,
+    "roc_auc": 0.7300469581192264,
+    "precision": 1.0,
+    "recall": 0.40403005464480873,
+    "f1": 0.5755290683531987,
+    "tp": 1183,
+    "fp": 0,
+    "fn": 1745,
+    "tn": 12072,
+    "alert_rate": 0.07886666666666667,
+    "positives": 2928,
+    "n_rows": 15000
+  },
+  "python_version": "3.14.2"
+}
