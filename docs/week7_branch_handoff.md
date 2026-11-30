@@ -90,11 +90,13 @@ Headline validation numbers (untuned):
 |---|---|
 | Dummy prior (no-skill) | 0.2011 |
 | Logistic Regression | 0.5012 / 0.6013 / 0.6013 |
-| Random Forest | 0.6043 / 0.6052 / 0.6050 |
-| HistGradientBoosting | 0.6180 / 0.6216 / 0.6216 |
+| Random Forest | 0.6074 / 0.6047 / 0.6047 |
+| HistGradientBoosting | 0.6157 / 0.6183 / 0.6183 |
 
 - The threshold rule scores precision 1.000 / recall 0.411 / F1 0.582 on validation.
-- At the provisional 0.5 cut-off, no model has a higher validation F1 than the rule.
+- At the provisional 0.5 cut-off, no model clearly beats the rule's validation F1 (Random Forest A: 0.5824 vs 0.5822).
+- Numbers are from scikit-learn **1.9.1** (pinned in `requirements.txt`). The first run used 1.8.0; the tree models
+  differed by at most 0.0033 PR-AUC, and the rest were identical.
 - Untuned Random Forest reaches a training PR-AUC of about 1.0 vs about 0.60 on validation.
 
 These are **initial observations, not a model selection.**
@@ -151,8 +153,9 @@ Rules for reuse:
 
 ### 1.5 Automated test coverage
 
-`python -m pytest` gives **105 passed, 0 failed, 0 skipped** (Windows 11, Python 3.12.3, pandas 3.0.1, scikit-learn
-1.8.0).
+`python -m pytest` gives **105 passed, 0 failed, 0 skipped**. This was first measured on Windows 11, Python 3.12.3,
+pandas 3.0.1 and scikit-learn 1.8.0, and confirmed again with the pinned **scikit-learn 1.9.1** (Windows 11,
+Python 3.14.2, pandas 3.0.3).
 
 | Test file | Tests | Covers |
 |---|---|---|
@@ -168,8 +171,8 @@ Rules for reuse:
 
 | Not yet verified | Status |
 |---|---|
-| Tests or training inside Docker (`python:3.11-slim`, unpinned packages) | ❌ Not tested |
-| Other scikit-learn / pandas versions | ❌ Not tested. `requirements.txt` is unpinned. |
+| Tests or training inside Docker (`python:3.11-slim`; scikit-learn 1.9.1 supports Python ≥ 3.11) | ❌ Not tested |
+| Other scikit-learn / pandas versions | scikit-learn is pinned to **1.9.1** in `requirements.txt`. Other packages (pandas, numpy, …) are still unpinned and untested on other versions. |
 | Fresh clone → regenerate data → tests | ⚠️ Not done end to end. Without the CSV, data-dependent tests are **skipped**, not failed. |
 
 ---

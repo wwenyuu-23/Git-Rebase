@@ -55,7 +55,7 @@ and validation row; a test checks this.
 
 | Model | Configuration (untuned) | Why it suits this data |
 |---|---|---|
-| Logistic Regression | `StandardScaler` → `C=1.0`, `class_weight="balanced"`, `max_iter=2000`, `solver="lbfgs"`. Regularisation via `C`, since `penalty` is deprecated in scikit-learn 1.8. | Interpretable linear baseline. It can't form a step at 90 °C from raw temperature on its own, so it shows most clearly whether the engineered threshold features add value. |
+| Logistic Regression | `StandardScaler` → `C=1.0`, `class_weight="balanced"`, `max_iter=2000`, `solver="lbfgs"`. Regularisation via `C`, since `penalty` is deprecated from scikit-learn 1.8 (the project pins 1.9.1). | Interpretable linear baseline. It can't form a step at 90 °C from raw temperature on its own, so it shows most clearly whether the engineered threshold features add value. |
 | Random Forest | 100 trees, unlimited depth, `max_features="sqrt"`, `class_weight="balanced_subsample"`, `n_jobs=-1`; no scaling | Learns thresholds and interactions natively and is robust to irrelevant features. Unlimited depth is the library default and is a candidate for tuning. |
 | HistGradientBoosting | `learning_rate=0.1`, `max_iter=100`, `max_leaf_nodes=31`, `min_samples_leaf=20`, `class_weight="balanced"`, `early_stopping=False`; no scaling | Typically strong on tabular data and fast on 70,000 rows. Early stopping is off because it would carve a random internal validation split out of the training data and break the chronological design. |
 
@@ -91,6 +91,11 @@ later task (final-model branch).
 These are taken from `docs/results/initial_model_comparison.csv`. The validation split has 15,000 rows and 3,017
 positives (20.1%). Every model was trained on the training split only.
 
+> **Version note:** these results were regenerated with **scikit-learn 1.9.1**, the version pinned in
+> `requirements.txt` by group decision, using the unchanged command `python -m src.modelling.run_training`. The
+> first run used scikit-learn 1.8.0. Logistic Regression and the baselines are identical in both versions. The tree
+> models differed by at most 0.0033 PR-AUC. The 1.8.0 numbers remain in the Git history (commit `5d55aa7`).
+
 | Model | Set | PR-AUC | ROC-AUC | Precision @0.5 | Recall @0.5 | F1 @0.5 | FP | FN |
 |---|---|---|---|---|---|---|---|---|
 | Dummy (prior) | – | 0.2011 | 0.5000 | 0.0000 | 0.0000 | 0.0000 | 0 | 3,017 |
@@ -99,33 +104,33 @@ positives (20.1%). Every model was trained on the training split only.
 | Logistic Regression | A | 0.5012 | 0.6860 | 0.2962 | 0.6062 | 0.3980 | 4,345 | 1,188 |
 | Logistic Regression | B | 0.6013 | 0.7022 | 1.0000 | 0.4107 | 0.5822 | 0 | 1,778 |
 | Logistic Regression | C | 0.6013 | 0.7022 | 1.0000 | 0.4107 | 0.5822 | 0 | 1,778 |
-| Random Forest | A | 0.6043 | 0.7181 | 0.9976 | 0.4110 | 0.5822 | 3 | 1,777 |
-| Random Forest | B | 0.6052 | 0.7095 | 0.7593 | 0.4392 | 0.5565 | 420 | 1,692 |
-| Random Forest | C | 0.6050 | 0.7088 | 0.7583 | 0.4379 | 0.5552 | 421 | 1,696 |
-| HistGradientBoosting | A | 0.6180 | 0.7211 | 0.9244 | 0.4176 | 0.5753 | 103 | 1,757 |
-| HistGradientBoosting | B | 0.6216 | 0.7275 | 0.9484 | 0.4143 | 0.5767 | 68 | 1,767 |
-| HistGradientBoosting | C | 0.6216 | 0.7275 | 0.9484 | 0.4143 | 0.5767 | 68 | 1,767 |
+| Random Forest | A | 0.6074 | 0.7199 | 0.9992 | 0.4110 | 0.5824 | 1 | 1,777 |
+| Random Forest | B | 0.6047 | 0.7082 | 0.7585 | 0.4382 | 0.5555 | 421 | 1,695 |
+| Random Forest | C | 0.6047 | 0.7073 | 0.7536 | 0.4379 | 0.5539 | 432 | 1,696 |
+| HistGradientBoosting | A | 0.6157 | 0.7236 | 0.8947 | 0.4170 | 0.5688 | 148 | 1,759 |
+| HistGradientBoosting | B | 0.6183 | 0.7227 | 0.9281 | 0.4150 | 0.5735 | 97 | 1,765 |
+| HistGradientBoosting | C | 0.6183 | 0.7227 | 0.9281 | 0.4150 | 0.5735 | 97 | 1,765 |
 
 **Train vs validation PR-AUC:**
 
 | Model | A | B | C |
 |---|---|---|---|
 | Logistic Regression | 0.4888 → 0.5012 | 0.5951 → 0.6013 | 0.5951 → 0.6013 |
-| Random Forest | 1.0000 → 0.6043 | 0.9997 → 0.6052 | 0.9997 → 0.6050 |
-| HistGradientBoosting | 0.7140 → 0.6180 | 0.6660 → 0.6216 | 0.6660 → 0.6216 |
+| Random Forest | 1.0000 → 0.6074 | 0.9997 → 0.6047 | 0.9997 → 0.6047 |
+| HistGradientBoosting | 0.7117 → 0.6157 | 0.6658 → 0.6183 | 0.6658 → 0.6183 |
 
 ### What the numbers show (observations only, no selection)
 
 - Every model is well above the no-skill PR-AUC (about 0.20).
 - **B vs A:** the engineered features raise Logistic Regression's validation PR-AUC from 0.501 to 0.601. For the tree
-  models, the difference between A and B is at most 0.004.
-- **C vs B:** identical results for Logistic Regression and HistGradientBoosting; a difference of 0.0002 PR-AUC for
-  Random Forest. `combined_sensor_risk` made almost no difference in these runs.
+  models, the difference between A and B is at most 0.003.
+- **C vs B:** identical results for Logistic Regression and HistGradientBoosting. Random Forest has the same PR-AUC
+  (0.6047) and differs only slightly at the 0.5 cut-off. `combined_sensor_risk` made almost no difference in these runs.
 - **At the 0.5 cut-off,** Logistic Regression on B or C makes exactly the same predictions as the threshold rule
-  (identical confusion matrices). No model at 0.5 has a higher validation F1 than the rule (0.5822). Random Forest A
-  equals it, rounded to 4 decimals.
+  (identical confusion matrices). Only Random Forest A has a higher validation F1 than the rule at 0.5, and only
+  negligibly (0.5824 vs 0.5822: one more true positive and one false positive).
 - **Overfitting signal:** untuned Random Forest reaches a training PR-AUC of about 1.0 but about 0.60 on validation.
-  HistGradientBoosting has a smaller gap (0.04–0.10), and Logistic Regression has none.
+  HistGradientBoosting has a smaller gap (0.05–0.10), and Logistic Regression has none.
 
 These are initial, untuned observations. They don't select a model, and they don't predict tuned or test performance.
 

@@ -25,14 +25,15 @@ The notebook re-fits the existing 12 pipelines once with `run_initial_experiment
 feature set D with `train_candidate_feature_sets()` (section 7), then measures importance on the validation split
 for 12 experiments (3 models × sets A, B, C, D).
 
-**Environment:** Python 3.14.2, scikit-learn 1.9.0, pandas 3.0.3, numpy 2.4.6 (recorded in
-`docs/results/model_evaluation_environment.json`). Every number below comes from this environment.
+**Environment:** Python 3.14.2, **scikit-learn 1.9.1** (pinned in `requirements.txt` by group decision), pandas 3.0.3,
+numpy 2.4.6, recorded in `docs/results/model_evaluation_environment.json`. The notebook stops with an error if
+another scikit-learn version is installed.
 
-The re-fit reproduces the teammate's scikit-learn 1.8 results:
-- Logistic Regression: identical.
-- Random Forest and HistGradientBoosting: within 0.0033 PR-AUC.
-
-`docs/results/initial_model_comparison.csv` is left unchanged.
+- `docs/results/initial_model_comparison.csv` and its figure were regenerated with 1.9.1 using the unchanged
+  training command, and the notebook's re-fit reproduces them exactly.
+- The first run used scikit-learn 1.8.0: Logistic Regression was identical, and the tree models differed by at most
+  0.0033 PR-AUC.
+- Versions 1.9.0 and 1.9.1 give identical results.
 
 | Validation PR-AUC (this environment) | A | B | C | D |
 |---|---|---|---|---|
@@ -222,6 +223,6 @@ information (section 4). Sets A, B and C are kept unchanged for comparison.
 - Stage 4 compares D with the other sets when recommending the final model. If D ties with B, D is preferred
   because it is simpler.
 
-### Open question for the group
-- Should everyone use scikit-learn 1.9.0 (or pin one version in `requirements.txt`), so that the final numbers match
-  across machines?
+### Group decision: scikit-learn version
+- **Decided:** use the newest release, **scikit-learn 1.9.1**, pinned in `requirements.txt`. Every team member should
+  run `pip install -r requirements.txt` before producing results.
