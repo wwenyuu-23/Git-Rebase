@@ -176,7 +176,7 @@ tuning:
         C: [0.01, 0.1, 1.0, 10.0]
     random_forest:
       method: random
-      n_iter: 20                      # 20 of 216 combinations, sampled with random_state
+      n_iter: 20                      # 20 of 288 combinations, sampled with random_state
       params:
         n_estimators: [200, 300, 500]
         max_depth: [5, 10, 20, null]
