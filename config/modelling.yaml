@@ -147,6 +147,20 @@ experiment:
 # Permutation feature importance (Week 7 model evaluation). Computed on the
 # VALIDATION split only, for the fitted pipelines of the initial experiment.
 # ---------------------------------------------------------------------------
+evaluation:
+  # Extra candidate feature sets for the evaluation stage. Kept OUTSIDE
+  # `feature_sets` because that section must stay identical to the feature
+  # engineering notebook (A/B/C), and the initial experiment stays at 12 pipelines.
+  # D = group decision after the Stage 2 importance review: drop the three
+  # engineered features that added no information (temperature_excess,
+  # vibration_excess, combined_sensor_risk). See docs/model_evaluation.md.
+  candidate_feature_sets:
+    D:
+      - temperature
+      - vibration_abs
+      - high_temperature
+      - high_vibration
+
 importance:
   scoring: average_precision          # PR-AUC, the project's main metric
   n_repeats: 20                       # shuffles per feature; mean and spread are reported
