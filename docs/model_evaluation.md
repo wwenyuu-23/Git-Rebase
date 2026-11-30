@@ -4,9 +4,10 @@
 |---|---|---|
 | 2 | Permutation feature importance · `feature/week7-model-evaluation` · `notebooks/04_model_evaluation.ipynb` | ✅ Done; feature set D added by group decision |
 | 3 | Tuning, PR curves, confusion matrices, overfitting, error analysis · `feature/week7-model-tuning` · `notebooks/05_model_tuning_evaluation.ipynb` | ✅ Done (see the Stage 3 section below) |
-| 4 | Decision threshold, final model, one-time test evaluation, saving | 🔲 Another group member |
+| 4 | Decision threshold, final model, one-time test evaluation, saving · `feature/week7-final-model` · `notebooks/06_final_model.ipynb` | ✅ Done: see `docs/final_model.md` |
 
-The test split is **not used** anywhere in Stages 2 and 3.
+The test split is **not used** anywhere in Stages 2 and 3. It is used once, in Stage 4, after the final model and
+threshold were frozen (commit `7b4766a`).
 
 ---
 
