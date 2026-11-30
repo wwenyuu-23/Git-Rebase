@@ -1,16 +1,32 @@
 # Week 7 Branch Handover
 
-**Status as of 30 Nov 2026.** ✅ = implemented and tested on a branch. 🔲 = planned, **does not exist yet**.
+**Status as of 30 Nov 2026.** ✅ = implemented, tested and merged into `main`. 🔲 = planned, **does not exist yet**.
 
-> **No final model has been selected.** No decision threshold has been tuned, no hyperparameters have been tuned, and
-> the test split has not been used by any model.
+> **Update (30 Nov 2026, after PRs #12 and #13):** Stages 2–4 are merged into `main` (`0b70103`).
+> - Hyperparameters were tuned.
+> - A final model (tuned Gradient Boosting on feature set D, decision threshold 0.7463) was frozen on validation in
+>   commit `7b4766a`.
+> - The test split was used **once**, after freezing.
+>
+> Details are in `docs/model_evaluation.md` and `docs/final_model.md`.
 
 | Branch | Status |
 |---|---|
 | `feature/week7-modeling-foundation` | ✅ Merged into `main` (PR #8) |
-| `feature/week7-model-training` | ✅ Implemented and tested. **Local only, not pushed yet.** |
-| `feature/week7-model-evaluation` | 🔲 Not started |
-| `feature/week7-final-model` | 🔲 Not started |
+| `feature/week7-model-training` | ✅ Merged into `main` (via PR #10 and PR #11; see note below). All 19 commits are in `main`. |
+| `feature/week7-model-evaluation` | ✅ Merged into `main` (via PR #12): permutation importance, feature set D, scikit-learn 1.9.1 pin |
+| `feature/week7-model-tuning` | ✅ Merged into `main` (first part via PR #12, rest via PR #13): tuning, PR curves, confusion matrices, overfitting, error analysis |
+| `feature/week7-final-model` | ✅ Merged into `main` (PR #13): final model, threshold, one-time test evaluation, saved metadata |
+
+> **How the training work reached `main`.**
+> - PR #9 (`main` ← training) was closed without merging.
+> - PR #10 merged the training branch into `feature/week7-modeling-foundation` instead of `main`.
+> - PR #11 (titled "modeling foundation") then merged that branch, including the training commits, into `main`.
+>
+> The result is correct: `main` (`5d55aa7`) has the same contents as the training branch tip (`c87dbb8`), and no commit
+> is duplicated. Only the PR titles are misleading. None of PRs #8–#11 has a recorded GitHub review.
+>
+> **Both week 7 feature branches are now fully merged. Start new work from `main`, not from these branches.**
 
 ---
 
@@ -31,7 +47,7 @@ Leakage-safe data preparation. Full details are in `docs/modelling_data_pipeline
   (temperature > 90, vibration_abs > 80).
 - **`build_preprocessing_pipeline("A" | "B" | "C" | [columns])`:** impute → engineer → select.
 
-### 1.2 Model training (`feature/week7-model-training`) ✅
+### 1.2 Model training (merged) ✅
 
 Full details and limitations are in `docs/model_training.md`.
 
@@ -153,9 +169,10 @@ Rules for reuse:
 
 ### 1.5 Automated test coverage
 
-`python -m pytest` gives **105 passed, 0 failed, 0 skipped**. This was first measured on Windows 11, Python 3.12.3,
-pandas 3.0.1 and scikit-learn 1.8.0, and confirmed again with the pinned **scikit-learn 1.9.1** (Windows 11,
-Python 3.14.2, pandas 3.0.3).
+`python -m pytest` gives **105 passed, 0 failed, 0 skipped** for the model-training tests. This was first measured on
+Windows 11, Python 3.12.3, pandas 3.0.1 and scikit-learn 1.8.0, and re-run on the updated `main` (`5d55aa7`) after the
+merges with the same result. It was confirmed again with the pinned **scikit-learn 1.9.1** (Windows 11, Python 3.14.2,
+pandas 3.0.3). With the Stage 2–4 tests added, the full suite on `main` (`0b70103`) gives **141 passed**.
 
 | Test file | Tests | Covers |
 |---|---|---|
@@ -177,12 +194,24 @@ Python 3.14.2, pandas 3.0.3).
 
 ---
 
-## 2. Remaining Week 7 work 🔲
+## 2. Week 7 evaluation and final-model work ✅ (original plan kept below for reference)
 
-### B. `feature/week7-model-evaluation` 🔲 Not started
+**Done, where it differs from this plan:**
+
+| Area | What was done |
+|---|---|
+| Tuning | Used **`TimeSeriesSplit` (5 folds) on the training split only**, not `PredefinedSplit`, so that validation stays separate for comparing tuned and original models. Randomized search for RF and HGB, grid search for LR. Tuned on feature set D (`src/modelling/tuning.py`, `notebooks/05_model_tuning_evaluation.ipynb`). |
+| Overfitting | Train vs CV vs validation PR-AUC, plus RF depth and leaf-size curves taken from the search. **Chronological learning curves were not produced.** |
+| Permutation importance | `n_repeats = 20`, at the raw-input and model-input levels (`src/modelling/importance.py`, `notebooks/04_model_evaluation.ipynb`) |
+| Feature set D | Added by group decision: temperature, vibration_abs, high_temperature, high_vibration (`evaluation.candidate_feature_sets`) |
+| Threshold rule | Maximise validation F1 (rule fixed in advance); result 0.7463 |
+| Model selection tie margin | 0.005 PR-AUC (this plan said about 0.01) |
+| Test evaluation | Final model plus the threshold rule and no-skill baseline as reference. Other tuned models were **not** run on test. |
+
+### B. `feature/week7-model-evaluation` ✅ (original plan)
 
 The model training branch already provides PR-AUC, ROC-AUC, precision, recall, F1 and confusion-matrix **counts** for
-every pipeline. Everything below is still to do:
+every pipeline. The plan was:
 
 | Task | Agreed design |
 |---|---|
@@ -193,7 +222,7 @@ every pipeline. Everything below is still to do:
 | Permutation feature importance | On **validation**, `scoring="average_precision"`, `n_repeats=10`; raw sensors permuted as the headline result |
 | False-positive / false-negative analysis | By sensor region, `temperature_missing`, `machine_id` and time. Leakage columns may be used for diagnosis only, via `data.frames`. |
 
-### C. `feature/week7-final-model` 🔲 Not started
+### C. `feature/week7-final-model` ✅ (original plan)
 
 | Task | Agreed design |
 |---|---|
@@ -208,21 +237,24 @@ every pipeline. Everything below is still to do:
 ## 3. Branch dependencies
 
 ```
-main  (includes foundation via PR #8)
- └─ feature/week7-model-training       ✅ built on the foundation; awaiting review and push
-     └─ feature/week7-model-evaluation      🔲 needs the model builders, metrics and fitted pipelines
-         └─ feature/week7-final-model        🔲 needs tuning and evaluation results
+main  (0b70103)
+ ├─ foundation (PR #8) + model training (PRs #10/#11)                        ✅
+ ├─ feature/week7-model-evaluation → feature/week7-model-tuning (PR #12)      ✅
+ └─ feature/week7-final-model, including the rest of model-tuning (PR #13)   ✅
 ```
 
 **Integration order:**
 
-1. ✅ Foundation → `main` (PR #8, done).
-2. Model training → review → push → PR → merge.
-3. Branch evaluation from the updated `main` → review → merge.
-4. Branch final-model from the updated `main` → review → merge.
+1. ✅ Foundation → `main` (PR #8).
+2. ✅ Model training → `main` (PR #10 into the foundation branch, then PR #11 into `main`).
+3. ✅ Evaluation and tuning → `main` (PR #12, then the remaining tuning commits in PR #13).
+4. ✅ Final model → `main` (PR #13).
+
+> **Lesson from PRs #9–#11:** always check that a PR's **base** is `main` before merging. Don't close a correct PR
+> in favour of one with a different base.
 
 **Can start in parallel:** permutation importance and FP/FN analysis only need the fitted pipelines from
-`run_initial_experiments`, so they can start as soon as the model training branch is pushed, even before tuning is
+`run_initial_experiments`, which is now in `main`, so they can start straight away, even before tuning is
 finished.
 
 ---
@@ -233,8 +265,8 @@ Ownership is **TBD**.
 
 | # | Task | Branch | Can be done independently? | Owner |
 |---|---|---|---|---|
-| 1 | Review the model training branch | training | ✅ Yes | TBD |
-| 2 | Hyperparameter tuning (`PredefinedSplit`, search spaces in config) | evaluation | ✅ Yes, once training is merged | TBD |
+| 1 | Post-merge review of the model training code (merged without a recorded GitHub review) | – | ✅ Yes | TBD |
+| 2 | Hyperparameter tuning (`PredefinedSplit`, search spaces in config) | evaluation | ✅ Yes; training is merged | TBD |
 | 3 | PR curves and confusion-matrix plots | evaluation | ✅ Yes; uses `positive_scores` / `evaluate_model` | TBD |
 | 4 | Overfitting analysis (learning and validation curves) | evaluation | ✅ Yes | TBD |
 | 5 | Permutation feature importance | evaluation | ✅ Yes; uses the fitted pipelines | TBD |
@@ -288,37 +320,39 @@ in Git history and they can walk through their own code.
 - [x] Results CSV and figure generated (`docs/results/`, `docs/figures/`)
 - [x] Tests written and passing (105 total)
 - [x] Documentation (`docs/model_training.md`, this handover)
-- [ ] Reviewed and approved
-- [ ] Synchronised with the latest `main`
-- [ ] Pushed
-- [ ] Pull request opened
-- [ ] Approved and merged
+- [x] Pushed
+- [x] Pull request (#9 closed unmerged; #10 merged into the foundation branch)
+- [x] Merged into `main` (via PR #11)
+- [x] Tests pass on `main` after the merge (105)
+- [ ] Post-merge code review by a second member (no GitHub review was recorded)
 
-### B: `feature/week7-model-evaluation`
-- [ ] Branch created from updated `main`
-- [ ] Hyperparameter tuning (`PredefinedSplit`, `refit=False`)
-- [ ] Default vs tuned comparison
-- [ ] PR curves and confusion-matrix plots
-- [ ] Overfitting / underfitting analysis
-- [ ] Permutation feature importance (validation)
-- [ ] False-positive / false-negative analysis
-- [ ] Tests written and passing
-- [ ] Reviewed, pushed, PR opened
-- [ ] Approved and merged
+### B: `feature/week7-model-evaluation` and `feature/week7-model-tuning`
+- [x] Branch created from updated `main`
+- [x] Hyperparameter tuning (`TimeSeriesSplit` on the training split instead of `PredefinedSplit`)
+- [x] Default vs tuned comparison
+- [x] PR curves and confusion-matrix plots
+- [x] Overfitting / underfitting analysis (train vs CV vs validation; RF complexity curves; no learning curves)
+- [x] Permutation feature importance (validation)
+- [x] False-positive / false-negative analysis
+- [x] Tests written and passing
+- [x] Pushed, PR opened (#12, #13)
+- [x] Merged
+- [ ] Code review by a second member (no GitHub review was recorded)
 
 ### C: `feature/week7-final-model`
-- [ ] Branch created from updated `main`
-- [ ] Threshold-selection rule agreed in advance
-- [ ] Decision threshold tuned on validation
-- [ ] Final model selected on validation results
-- [ ] Configuration and threshold frozen
-- [ ] One-time test evaluation recorded
-- [ ] Final pipeline and metadata saved
-- [ ] Tests written and passing
-- [ ] Reviewed, pushed, PR opened
-- [ ] Approved and merged
+- [x] Branch created
+- [x] Threshold-selection rule fixed in advance (max validation F1). **The rule still needs group agreement**; alternatives are in `docs/final_model.md`.
+- [x] Decision threshold chosen on validation (0.7463)
+- [x] Final model selected on validation results (tuned Gradient Boosting, set D)
+- [x] Configuration and threshold frozen (commit `7b4766a`, before the test split was used)
+- [x] One-time test evaluation recorded (`docs/results/final_model_test_results.csv`)
+- [x] Final pipeline and metadata saved (`saved_model/`)
+- [x] Tests written and passing
+- [x] Pushed, PR opened (#13)
+- [x] Merged
+- [ ] Code review by a second member (no GitHub review was recorded)
 
 ### Week 7 integration
-- [ ] All branches merged into `main` in order
-- [ ] `python -m pytest` passes on `main` after each merge
+- [x] All branches merged into `main`
+- [x] `python -m pytest` passes on `main` (141 passed)
 - [ ] Results summarised for the README and presentation
