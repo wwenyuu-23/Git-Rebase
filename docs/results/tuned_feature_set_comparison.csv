@@ -1,0 +1,13 @@
+model,feature_set,val_pr_auc,val_roc_auc,val_f1
+logistic_regression,A,0.5012,0.686,0.398
+logistic_regression,B,0.6013,0.7022,0.5822
+logistic_regression,C,0.6012,0.702,0.5822
+logistic_regression,D,0.6012,0.702,0.5822
+random_forest,A,0.624,0.7304,0.583
+random_forest,B,0.6217,0.7268,0.583
+random_forest,C,0.6217,0.7268,0.583
+random_forest,D,0.6217,0.7268,0.583
+hist_gradient_boosting,A,0.62,0.727,0.5784
+hist_gradient_boosting,B,0.6232,0.729,0.5822
+hist_gradient_boosting,C,0.6232,0.729,0.5822
+hist_gradient_boosting,D,0.6232,0.729,0.5822
