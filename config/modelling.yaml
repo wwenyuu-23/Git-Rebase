@@ -5,6 +5,9 @@
 # Relative paths are resolved against the repository root.
 
 paths:
+  # Original dataset (never modified) and the output of src/clean_machine_readings.py.
+  raw_csv: data/proj_machine_readings.csv
+  cleaned_csv: data/cleaned_machine_readings.csv
   # Produced by 02_feature_engineering.ipynb (git-ignored, regenerate if missing).
   feature_engineered_csv: data/feature_engineered_machine_readings.csv
 
@@ -57,6 +60,12 @@ splits:
   train: train
   validation: validation
   test: test
+
+# Cumulative fractions of the time-ordered readings (70% / 15% / 15%), used by
+# src/feature_engineering.py. Separate from `splits`, which holds the labels only.
+split_boundaries:
+  train_end: 0.70
+  validation_end: 0.85
 
 # Frozen thresholds selected on train/validation in 02_feature_engineering.ipynb
 # (Stage 2). Data-driven, not engineering limits. Do not change.
