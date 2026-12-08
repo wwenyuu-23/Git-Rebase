@@ -1,7 +1,7 @@
 """
 Machine Maintenance Prediction - Data Cleaning
 ------------------------------------------------
-This script:
+This module:
 1. Loads the original machine readings CSV.
 2. Inspects the dataset and records data-quality findings.
 3. Adds a temperature-missing indicator BEFORE imputing temperature.
@@ -11,19 +11,20 @@ This script:
 7. Parses timestamps and validates categorical/target values.
 8. Saves a separate cleaned CSV and a text cleaning report.
 
-Run:
+Run as a script:
     python src/clean_machine_readings.py   (from the repo root)
 
-The original CSV is never overwritten.
+Or reuse the functions:
+    from src.clean_machine_readings import clean_readings, run_cleaning
+
+The original CSV is never overwritten. The notebooks run this file by its path,
+so it must not import other project modules.
 """
 
 from pathlib import Path
-import pandas as pd
-import numpy as np
 
-# ------------------------------------------------------------
-# STEP 0: Define input and output file locations
-# ------------------------------------------------------------
+import pandas as pd
+
 # The script lives in <repo>/src/. The original CSV is read from
 # <repo>/data/ and output files are also saved in <repo>/data/.
 BASE_DIR = Path(__file__).resolve().parent
@@ -35,351 +36,321 @@ REPORT_FILE = DATA_DIR / "data_cleaning_output.txt"
 # Raw timestamps are day-first (e.g. 15/1/2025 19:33). Without an explicit
 # format pandas guesses month-first, which turns day > 12 into NaT and
 # silently swaps day/month for the rest.
-TIMESTAMP_FORMAT = "%d/%m/%Y %H:%M"   # raw timestamps are day-first, e.g. 15/1/2025 19:33
+TIMESTAMP_FORMAT = "%d/%m/%Y %H:%M"
+
+EXPECTED_COLUMNS = [
+    "timestamp", "machine_id", "temperature", "vibration",
+    "humidity", "pressure", "energy_consumption",
+    "machine_status", "anomaly_flag",
+    "predicted_remaining_life", "failure_type",
+    "downtime_risk", "maintenance_required",
+]
+
+# Categories described in the project problem statement.
+EXPECTED_VALUES = {
+    "machine_status": {0, 1, 2},
+    "anomaly_flag": {0, 1},
+    "failure_type": {
+        "Normal", "Vibration Issue", "Overheating",
+        "Pressure Drop", "Electrical Fault",
+    },
+    "maintenance_required": {0, 1},
+}
+
+NUMERIC_SENSOR_COLUMNS = [
+    "temperature", "vibration", "vibration_abs",
+    "humidity", "pressure", "energy_consumption",
+]
 
 
-def log(message, report_lines):
-    """Print a message and also store it for the text report."""
-    print(message)
-    report_lines.append(str(message))
+# ------------------------------------------------------------
+# Cleaning steps: each takes a DataFrame and changes nothing in it
+# ------------------------------------------------------------
 
-
-def main():
-    report_lines = []
-
-    log("=" * 72, report_lines)
-    log("MACHINE MAINTENANCE DATA CLEANING REPORT", report_lines)
-    log("=" * 72, report_lines)
-
-    # --------------------------------------------------------
-    # STEP 1: Load the original dataset
-    # --------------------------------------------------------
-    # Read the CSV without modifying the source file.
-    if not INPUT_FILE.exists():
-        raise FileNotFoundError(
-            f"Input file not found: {INPUT_FILE}\n"
-            "Place proj_machine_readings.csv in the repo's data/ folder."
-        )
-
-    df = pd.read_csv(INPUT_FILE)
-
-    log("\nSTEP 1 - LOAD DATASET", report_lines)
-    log(f"Input file: {INPUT_FILE.name}", report_lines)
-    log(f"Dataset shape (rows, columns): {df.shape}", report_lines)
-    log(f"Column names: {df.columns.tolist()}", report_lines)
-
-    # Confirm that the expected project columns are present.
-    expected_columns = [
-        "timestamp", "machine_id", "temperature", "vibration",
-        "humidity", "pressure", "energy_consumption",
-        "machine_status", "anomaly_flag",
-        "predicted_remaining_life", "failure_type",
-        "downtime_risk", "maintenance_required"
-    ]
-    missing_columns = [col for col in expected_columns if col not in df.columns]
+def check_expected_columns(df):
+    """Raise ValueError if a column the project needs is missing."""
+    missing_columns = [col for col in EXPECTED_COLUMNS if col not in df.columns]
     if missing_columns:
         raise ValueError(f"Expected columns missing from CSV: {missing_columns}")
 
-    log("\nFirst five rows:", report_lines)
-    log(df.head().to_string(index=False), report_lines)
 
-    log("\nOriginal data types:", report_lines)
-    log(df.dtypes.to_string(), report_lines)
+def add_temperature_missing(df):
+    """Add temperature_missing (1 = reading was missing). Must run BEFORE imputation."""
+    return df.assign(temperature_missing=df["temperature"].isna().astype("int8"))
 
-    # --------------------------------------------------------
-    # STEP 2: Inspect missing values BEFORE cleaning
-    # --------------------------------------------------------
-    # This records the amount of missing data before any values
-    # are filled, so the cleaning decisions can be documented.
-    log("\nSTEP 2 - MISSING VALUE INSPECTION (BEFORE CLEANING)", report_lines)
-    missing_before = df.isna().sum()
-    missing_pct_before = (missing_before / len(df) * 100).round(2)
-    missing_summary = pd.DataFrame({
-        "missing_count": missing_before,
-        "missing_percent": missing_pct_before
-    })
-    log(missing_summary.to_string(), report_lines)
 
-    # --------------------------------------------------------
-    # STEP 3: Add temperature missing indicator BEFORE imputation
-    # --------------------------------------------------------
-    # 1 means the original temperature was missing.
-    # 0 means the original temperature was present.
-    # This preserves information about sensor/data missingness,
-    # even after temperature values have been imputed.
-    df["temperature_missing"] = df["temperature"].isna().astype("int8")
+def machine_median_temperature(df):
+    """Return temperature with gaps filled by the same machine's median.
 
-    missing_temperature_count = int(df["temperature"].isna().sum())
-    log("\nSTEP 3 - TEMPERATURE MISSING INDICATOR", report_lines)
-    log(
-        f"temperature_missing = 1 for {missing_temperature_count:,} "
-        "originally missing temperature readings.",
-        report_lines
-    )
-    log(
-        f"Indicator counts:\n{df['temperature_missing'].value_counts().sort_index().to_string()}",
-        report_lines
-    )
-
-    # --------------------------------------------------------
-    # STEP 4: Impute temperature using each machine's median
-    # --------------------------------------------------------
-    # Each missing temperature is replaced by the median of the
-    # available temperature readings for the same machine_id.
-    # If a machine has no valid temperature readings at all,
-    # its median will still be missing; use the overall median
-    # only as a fallback for those exceptional cases.
-    df["temperature"] = df.groupby("machine_id")["temperature"].transform(
+    Values stay missing for a machine that has no temperature readings at all.
+    """
+    return df.groupby("machine_id")["temperature"].transform(
         lambda machine_values: machine_values.fillna(machine_values.median())
     )
 
-    remaining_temperature_missing = int(df["temperature"].isna().sum())
-    if remaining_temperature_missing > 0:
-        overall_temperature_median = df["temperature"].median()
-        df["temperature"] = df["temperature"].fillna(overall_temperature_median)
-        log(
+
+def impute_temperature(df):
+    """Fill missing temperatures with machine medians, then the overall median as a fallback."""
+    temperature = machine_median_temperature(df)
+    return df.assign(temperature=temperature.fillna(temperature.median()))
+
+
+def add_vibration_abs(df):
+    """Add vibration_abs = |vibration|, keeping the original signed column."""
+    return df.assign(vibration_abs=df["vibration"].abs())
+
+
+def parse_timestamps(df):
+    """Convert day-first timestamp strings to datetimes; invalid ones become NaT, not dropped."""
+    return df.assign(
+        timestamp=pd.to_datetime(df["timestamp"], format=TIMESTAMP_FORMAT, errors="coerce")
+    )
+
+
+def clean_readings(df):
+    """Return a cleaned copy of the raw machine readings.
+
+    The input DataFrame is not modified. No outliers or rows with invalid
+    timestamps are removed; only exact duplicate rows are dropped.
+    """
+    check_expected_columns(df)
+    cleaned = add_temperature_missing(df)
+    cleaned = impute_temperature(cleaned)
+    cleaned = add_vibration_abs(cleaned)
+    cleaned = cleaned.drop_duplicates()
+    return parse_timestamps(cleaned)
+
+
+# ------------------------------------------------------------
+# Report sections: each returns lines of text
+# ------------------------------------------------------------
+
+def _report_load(raw, input_name):
+    """Step 1: shape, columns and first rows of the raw data."""
+    rule = "=" * 72
+    return [
+        rule,
+        "MACHINE MAINTENANCE DATA CLEANING REPORT",
+        rule,
+        "\nSTEP 1 - LOAD DATASET",
+        f"Input file: {input_name}",
+        f"Dataset shape (rows, columns): {raw.shape}",
+        f"Column names: {raw.columns.tolist()}",
+        "\nFirst five rows:",
+        raw.head().to_string(index=False),
+        "\nOriginal data types:",
+        raw.dtypes.to_string(),
+    ]
+
+
+def _report_missing_values(raw):
+    """Step 2: missing values before cleaning."""
+    missing = raw.isna().sum()
+    summary = pd.DataFrame({
+        "missing_count": missing,
+        "missing_percent": (missing / len(raw) * 100).round(2),
+    })
+    return ["\nSTEP 2 - MISSING VALUE INSPECTION (BEFORE CLEANING)", summary.to_string()]
+
+
+def _report_temperature(raw, cleaned):
+    """Steps 3 and 4: missing-temperature indicator and imputation."""
+    missing_count = int(raw["temperature"].isna().sum())
+    indicator = add_temperature_missing(raw)["temperature_missing"]
+    lines = [
+        "\nSTEP 3 - TEMPERATURE MISSING INDICATOR",
+        f"temperature_missing = 1 for {missing_count:,} "
+        "originally missing temperature readings.",
+        f"Indicator counts:\n{indicator.value_counts().sort_index().to_string()}",
+    ]
+    if machine_median_temperature(raw).isna().any():
+        lines.append(
             "\nFallback applied: remaining missing temperatures were filled "
             "with the overall median because their machine had no usable "
-            "temperature values.",
-            report_lines
+            "temperature values."
         )
-
-    log("\nSTEP 4 - TEMPERATURE IMPUTATION", report_lines)
-    log(f"Missing temperatures before imputation: {missing_temperature_count:,}", report_lines)
-    log(
-        f"Missing temperatures after imputation: {int(df['temperature'].isna().sum()):,}",
-        report_lines
-    )
-    log("Temperature was imputed using machine-specific medians.", report_lines)
-    log(
+    return lines + [
+        "\nSTEP 4 - TEMPERATURE IMPUTATION",
+        f"Missing temperatures before imputation: {missing_count:,}",
+        f"Missing temperatures after imputation: {int(cleaned['temperature'].isna().sum()):,}",
+        "Temperature was imputed using machine-specific medians.",
         "The temperature_missing indicator was retained to identify "
         "originally missing readings.",
-        report_lines
-    )
+    ]
 
-    # --------------------------------------------------------
-    # STEP 5: Preserve vibration and create absolute vibration
-    # --------------------------------------------------------
-    # The unit/sign convention for vibration has not been confirmed.
-    # Therefore, do NOT overwrite or delete the original vibration.
-    # Create a separate non-negative magnitude field for analysis.
-    # Missing values, if any, remain missing in vibration_abs.
-    df["vibration_abs"] = df["vibration"].abs()
 
-    log("\nSTEP 5 - VIBRATION HANDLING", report_lines)
-    log("Original 'vibration' column has been retained unchanged.", report_lines)
-    log("Created 'vibration_abs' = ABS(vibration).", report_lines)
-    log(
-        f"Negative values in original vibration: {(df['vibration'] < 0).sum():,}",
-        report_lines
-    )
-    log(
+def _report_vibration(raw):
+    """Step 5: vibration handling and its link with failure_type."""
+    by_failure = add_vibration_abs(raw).groupby(
+        "failure_type", observed=False
+    )["vibration_abs"].agg(["count", "median", "mean", "max"])
+    return [
+        "\nSTEP 5 - VIBRATION HANDLING",
+        "Original 'vibration' column has been retained unchanged.",
+        "Created 'vibration_abs' = ABS(vibration).",
+        f"Negative values in original vibration: {(raw['vibration'] < 0).sum():,}",
         "No vibration readings were removed or replaced merely because "
         "they were negative or statistically extreme.",
-        report_lines
-    )
-    log(
         "Vibration is treated as a questionable sensor: its relationship "
         "with the 'Vibration Issue' failure_type should be interpreted "
         "cautiously because the observed relationship is weak/almost absent.",
-        report_lines
-    )
-
-    # Summarise vibration magnitude by failure type as a diagnostic.
-    if "failure_type" in df.columns:
-        vibration_by_failure = df.groupby(
-            "failure_type", observed=False
-        )["vibration_abs"].agg(["count", "median", "mean", "max"])
-        log("\nAbsolute vibration summary by failure_type (diagnostic only):", report_lines)
-        log(vibration_by_failure.to_string(), report_lines)
-
-    # --------------------------------------------------------
-    # STEP 6: Check exact duplicate rows and repeated machine-time keys
-    # --------------------------------------------------------
-    # Exact duplicates are counted and removed.
-    # Repeated machine_id + timestamp combinations are reported,
-    # but are NOT automatically removed because their meaning needs
-    # to be checked before deciding whether they are true duplicates.
-    exact_duplicates = int(df.duplicated().sum())
-    repeated_machine_time = int(
-        df.duplicated(subset=["machine_id", "timestamp"]).sum()
-    )
-
-    log("\nSTEP 6 - DUPLICATE CHECKS", report_lines)
-    log(f"Exact duplicate rows found: {exact_duplicates:,}", report_lines)
-    log(
-        "Repeated machine_id + timestamp rows (reported, not automatically removed): "
-        f"{repeated_machine_time:,}",
-        report_lines
-    )
-
-    if exact_duplicates > 0:
-        df = df.drop_duplicates().copy()
-        log(f"Removed {exact_duplicates:,} exact duplicate rows.", report_lines)
-    else:
-        log("No exact duplicate rows needed to be removed.", report_lines)
-
-    # --------------------------------------------------------
-    # STEP 7: Convert timestamp to datetime
-    # --------------------------------------------------------
-    # Convert timestamp strings into datetime values so time-based
-    # analysis and feature extraction can be performed later.
-    parsed_timestamps = pd.to_datetime(
-        df["timestamp"], format=TIMESTAMP_FORMAT, errors="coerce"
-    )
-    invalid_timestamps_before = int(parsed_timestamps.isna().sum())
-
-    df["timestamp"] = parsed_timestamps
-
-    log("\nSTEP 7 - TIMESTAMP CONVERSION", report_lines)
-    log("Converted timestamp to pandas datetime.", report_lines)
-    log(f"Invalid/missing timestamps after conversion: {df['timestamp'].isna().sum():,}", report_lines)
-
-    # Do not silently drop rows with invalid timestamps. Report them
-    # so the project team can decide how to handle them.
-    if invalid_timestamps_before > 0:
-        log(
-            "Attention: invalid timestamps were found. They were not "
-            "automatically deleted.",
-            report_lines
-        )
-
-    # --------------------------------------------------------
-    # STEP 8: Validate categorical and target values
-    # --------------------------------------------------------
-    # These checks compare observed values with the categories
-    # described in the project problem statement.
-    log("\nSTEP 8 - CATEGORY AND TARGET VALIDATION", report_lines)
-
-    expected_values = {
-        "machine_status": {0, 1, 2},
-        "anomaly_flag": {0, 1},
-        "failure_type": {
-            "Normal", "Vibration Issue", "Overheating",
-            "Pressure Drop", "Electrical Fault"
-        },
-        "maintenance_required": {0, 1}
-    }
-
-    for column, allowed_values in expected_values.items():
-        observed_values = set(df[column].dropna().unique())
-        unexpected_values = observed_values - allowed_values
-        log(
-            f"{column}: observed={sorted(observed_values, key=str)}; "
-            f"unexpected={sorted(unexpected_values, key=str)}",
-            report_lines
-        )
-
-    log("\nTarget distribution:", report_lines)
-    target_counts = df["maintenance_required"].value_counts(dropna=False).sort_index()
-    target_percentages = (
-        df["maintenance_required"].value_counts(normalize=True, dropna=False)
-        .sort_index() * 100
-    ).round(2)
-    target_summary = pd.DataFrame({
-        "count": target_counts,
-        "percentage": target_percentages
-    })
-    log(target_summary.to_string(), report_lines)
-
-    # --------------------------------------------------------
-    # STEP 9: Statistical outlier inspection - NO OUTLIER REMOVAL
-    # --------------------------------------------------------
-    # Report the IQR fences and number of observations outside them.
-    # These are diagnostic flags only. High values may represent
-    # genuine fault signals, so this script does not delete or cap them.
-    log("\nSTEP 9 - OUTLIER INSPECTION (NO AUTOMATIC REMOVAL)", report_lines)
-
-    numeric_sensor_columns = [
-        "temperature", "vibration", "vibration_abs",
-        "humidity", "pressure", "energy_consumption"
+        "\nAbsolute vibration summary by failure_type (diagnostic only):",
+        by_failure.to_string(),
     ]
 
-    outlier_rows = []
-    for column in numeric_sensor_columns:
-        values = df[column].dropna()
+
+def _report_duplicates(raw):
+    """Step 6: exact duplicates (removed) and repeated machine + time rows (only reported)."""
+    exact = int(raw.duplicated().sum())
+    repeated = int(raw.duplicated(subset=["machine_id", "timestamp"]).sum())
+    return [
+        "\nSTEP 6 - DUPLICATE CHECKS",
+        f"Exact duplicate rows found: {exact:,}",
+        "Repeated machine_id + timestamp rows (reported, not automatically removed): "
+        f"{repeated:,}",
+        f"Removed {exact:,} exact duplicate rows." if exact > 0
+        else "No exact duplicate rows needed to be removed.",
+    ]
+
+
+def _report_timestamps(cleaned):
+    """Step 7: timestamps that could not be parsed."""
+    invalid = int(cleaned["timestamp"].isna().sum())
+    lines = [
+        "\nSTEP 7 - TIMESTAMP CONVERSION",
+        "Converted timestamp to pandas datetime.",
+        f"Invalid/missing timestamps after conversion: {invalid:,}",
+    ]
+    if invalid > 0:
+        lines.append(
+            "Attention: invalid timestamps were found. They were not automatically deleted."
+        )
+    return lines
+
+
+def _report_categories(cleaned):
+    """Step 8: unexpected category values and the target distribution."""
+    lines = ["\nSTEP 8 - CATEGORY AND TARGET VALIDATION"]
+    for column, allowed_values in EXPECTED_VALUES.items():
+        observed = set(cleaned[column].dropna().unique())
+        lines.append(
+            f"{column}: observed={sorted(observed, key=str)}; "
+            f"unexpected={sorted(observed - allowed_values, key=str)}"
+        )
+
+    target = cleaned["maintenance_required"]
+    percentages = target.value_counts(normalize=True, dropna=False).sort_index() * 100
+    summary = pd.DataFrame({
+        "count": target.value_counts(dropna=False).sort_index(),
+        "percentage": percentages.round(2),
+    })
+    return lines + ["\nTarget distribution:", summary.to_string()]
+
+
+def outlier_summary(cleaned):
+    """IQR fences and the number of readings outside them, per sensor (diagnostic only)."""
+    rows = []
+    for column in NUMERIC_SENSOR_COLUMNS:
+        values = cleaned[column].dropna()
         if values.empty:
             continue
-
-        q1 = values.quantile(0.25)
-        q3 = values.quantile(0.75)
+        q1, q3 = values.quantile(0.25), values.quantile(0.75)
         iqr = q3 - q1
-        lower_fence = q1 - 1.5 * iqr
-        upper_fence = q3 + 1.5 * iqr
-        outlier_count = int(((values < lower_fence) | (values > upper_fence)).sum())
-
-        outlier_rows.append({
+        lower_fence, upper_fence = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+        rows.append({
             "column": column,
             "min": values.min(),
             "max": values.max(),
             "IQR_lower_fence": lower_fence,
             "IQR_upper_fence": upper_fence,
-            "outside_IQR_fences": outlier_count
+            "outside_IQR_fences": int(((values < lower_fence) | (values > upper_fence)).sum()),
         })
+    return pd.DataFrame(rows).set_index("column")
 
-    outlier_summary = pd.DataFrame(outlier_rows).set_index("column")
-    log(outlier_summary.round(3).to_string(), report_lines)
-    log(
+
+def _report_outliers(cleaned):
+    """Step 9: outliers are reported only, because high values may be genuine fault signals."""
+    return [
+        "\nSTEP 9 - OUTLIER INSPECTION (NO AUTOMATIC REMOVAL)",
+        outlier_summary(cleaned).round(3).to_string(),
         "No high absolute values were removed, capped, or changed merely "
         "because they were statistical outliers.",
-        report_lines
-    )
+    ]
 
-    # --------------------------------------------------------
-    # STEP 10: Final data-quality validation
-    # --------------------------------------------------------
-    # Check missing values and dimensions after the cleaning steps.
-    log("\nSTEP 10 - FINAL VALIDATION", report_lines)
-    log(f"Final dataset shape: {df.shape}", report_lines)
-    log("\nFinal missing-value counts:", report_lines)
-    log(df.isna().sum().to_string(), report_lines)
-    log(f"\nFinal exact duplicate count: {df.duplicated().sum():,}", report_lines)
-    log(
-        f"temperature_missing indicator total: {int(df['temperature_missing'].sum()):,}",
-        report_lines
-    )
-    log(
-        f"vibration_abs missing count: {int(df['vibration_abs'].isna().sum()):,}",
-        report_lines
-    )
 
-    # --------------------------------------------------------
-    # STEP 11: Save cleaned data and the run report
-    # --------------------------------------------------------
-    # Save to a new file so the original dataset remains untouched.
-    df.to_csv(OUTPUT_FILE, index=False)
+def _report_final_validation(cleaned):
+    """Step 10: final shape, missing values and duplicates."""
+    return [
+        "\nSTEP 10 - FINAL VALIDATION",
+        f"Final dataset shape: {cleaned.shape}",
+        "\nFinal missing-value counts:",
+        cleaned.isna().sum().to_string(),
+        f"\nFinal exact duplicate count: {cleaned.duplicated().sum():,}",
+        f"temperature_missing indicator total: {int(cleaned['temperature_missing'].sum()):,}",
+        f"vibration_abs missing count: {int(cleaned['vibration_abs'].isna().sum()):,}",
+    ]
 
-    log("\nSTEP 11 - SAVE OUTPUT", report_lines)
-    log(f"Cleaned dataset saved to: {OUTPUT_FILE.name}", report_lines)
-    log(f"Cleaned dataset rows: {len(df):,}", report_lines)
-    log(f"Cleaned dataset columns: {len(df.columns):,}", report_lines)
 
-    log("\nIMPORTANT MODELLING NOTES", report_lines)
-    log(
+def _report_saved(cleaned, output_name):
+    """Step 11: the saved file and notes for the modelling stage."""
+    return [
+        "\nSTEP 11 - SAVE OUTPUT",
+        f"Cleaned dataset saved to: {output_name}",
+        f"Cleaned dataset rows: {len(cleaned):,}",
+        f"Cleaned dataset columns: {len(cleaned.columns):,}",
+        "\nIMPORTANT MODELLING NOTES",
         "1. Do not use post-event or target-derived columns as predictors "
         "without checking when they become available; they may cause data leakage.",
-        report_lines
-    )
-    log(
         "2. Keep the original vibration field and vibration_abs separate. "
         "Assess their usefulness during EDA/model validation.",
-        report_lines
-    )
-    log(
         "3. Fit any future train/test preprocessing (including imputation, "
         "scaling, encoding and resampling) using training data only.",
-        report_lines
-    )
-    log(
         "4. This cleaning script does not balance the target classes and "
         "does not remove statistical outliers.",
-        report_lines
-    )
+    ]
 
-    # Write the complete console output to a text file.
-    REPORT_FILE.write_text("\n".join(report_lines), encoding="utf-8")
-    print(f"\nFull run output saved to: {REPORT_FILE.name}")
+
+def build_report(raw, cleaned, input_name, output_name):
+    """Return the full cleaning report as a list of text lines."""
+    return [
+        *_report_load(raw, input_name),
+        *_report_missing_values(raw),
+        *_report_temperature(raw, cleaned),
+        *_report_vibration(raw),
+        *_report_duplicates(raw),
+        *_report_timestamps(cleaned),
+        *_report_categories(cleaned),
+        *_report_outliers(cleaned),
+        *_report_final_validation(cleaned),
+        *_report_saved(cleaned, output_name),
+    ]
+
+
+# ------------------------------------------------------------
+# Running the stage
+# ------------------------------------------------------------
+
+def run_cleaning(input_path=INPUT_FILE, output_path=OUTPUT_FILE, report_path=REPORT_FILE):
+    """Read the raw CSV, save the cleaned CSV and text report, and return the cleaned data."""
+    input_path, output_path, report_path = Path(input_path), Path(output_path), Path(report_path)
+    if not input_path.exists():
+        raise FileNotFoundError(
+            f"Input file not found: {input_path}\n"
+            "Place proj_machine_readings.csv in the repo's data/ folder."
+        )
+    if input_path.resolve() in (output_path.resolve(), report_path.resolve()):
+        raise ValueError("The original CSV must not be overwritten: choose another output path.")
+
+    raw = pd.read_csv(input_path)
+    cleaned = clean_readings(raw)
+    cleaned.to_csv(output_path, index=False)
+
+    report = "\n".join(build_report(raw, cleaned, input_path.name, output_path.name))
+    report_path.write_text(report, encoding="utf-8")
+    print(report)
+    print(f"\nFull run output saved to: {report_path.name}")
+    return cleaned
 
 
 if __name__ == "__main__":
-    main()
+    run_cleaning()
