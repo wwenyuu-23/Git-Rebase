@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,8 +16,10 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from sklearn.pipeline import Pipeline
 
 from src import run_pipeline as rp
+from src.modelling import config as config_module
 from src.modelling.config import REPO_ROOT, ConfigError, load_config
 from src.modelling.data import DataValidationError
 from src.modelling.final_model import load_final_model
@@ -164,6 +168,19 @@ def test_rerun_is_reproducible_and_replaces_the_outputs(project):
 
 # --- Safeguards: test split and historical records ---------------------------------
 
+def test_only_training_rows_are_fitted(project, monkeypatch):
+    fitted = []
+    original = Pipeline.fit
+
+    def spy(self, X, y=None, **params):
+        fitted.append((list(X.index), list(y.index)))
+        return original(self, X, y, **params)
+    monkeypatch.setattr(Pipeline, "fit", spy)
+    project.run()
+    training_rows = list(range(N_TRAIN))
+    assert fitted == [(training_rows, training_rows)]                  # one fit, so no tuning either
+
+
 def test_test_split_cannot_affect_the_run(project):
     """Invalid test labels and extreme test sensors change nothing, so nothing reads them."""
     normal = project.run()
@@ -198,7 +215,11 @@ def test_historical_records_are_not_changed(project):
 
 
 @pytest.mark.parametrize("folder", ["saved_model", "docs/results", "src"])
-def test_protected_output_folders_are_refused(project, folder):
+def test_protected_output_folders_are_refused(project, folder, monkeypatch):
+    # If the check ever breaks, stop here instead of overwriting the real files.
+    def stop(*args):
+        raise AssertionError("the pipeline started despite a protected output folder")
+    monkeypatch.setattr(rp, "run_cleaning", stop)
     before = snapshot()
     project.out = REPO_ROOT / folder
     with pytest.raises(rp.PipelineError, match="protected folder"):
@@ -216,16 +237,138 @@ def test_raw_data_cannot_be_overwritten(project, key):
     assert project.raw_csv.read_bytes() == before
 
 
-@pytest.mark.parametrize(("key", "value"), [
-    ("model", "random_forest"),
-    ("feature_set", "B"),
-    ("decision_threshold", 0.5),
-    ("params", {"learning_rate": 0.1}),
-])
-def test_changed_frozen_settings_are_refused(project, key, value):
-    project.config["final_model"][key] = value
+MISSING = object()
+BASE = "models.hist_gradient_boosting"
+
+PROTECTED_SETTINGS = [
+    # Model selection and hyperparameters
+    ("final_model.model", "random_forest"),
+    ("final_model.feature_set", "B"),
+    ("final_model.params.learning_rate", 0.1),
+    ("final_model.params.max_iter", 200),
+    ("final_model.params.max_leaf_nodes", 31),
+    ("final_model.params.min_samples_leaf", 20),
+    ("final_model.params.max_depth", 3),                               # an added parameter
+    ("final_model.params", MISSING),
+    ("final_model.artifacts", MISSING),
+    ("final_model", "not a mapping"),
+    (f"{BASE}.scale", True),
+    (f"{BASE}.params.learning_rate", 0.2),
+    (f"{BASE}.params.max_iter", 50),
+    (f"{BASE}.params.max_leaf_nodes", 7),
+    (f"{BASE}.params.min_samples_leaf", 5),
+    (f"{BASE}.params.l2_regularization", 50.0),
+    (f"{BASE}.params.early_stopping", True),
+    (f"{BASE}.params.max_bins", 10),                                   # an added parameter
+    (BASE, MISSING),
+    ("evaluation.candidate_feature_sets.D", ["temperature"]),
+    ("random_state", 1),
+    # Class weights
+    (f"{BASE}.params.class_weight", None),
+    (f"{BASE}.params.class_weight", {0: 1, 1: 5}),
+    (f"{BASE}.params.class_weight", MISSING),
+    ("final_model.params.class_weight", None),                         # override of the base setting
+    # Sensor thresholds
+    ("thresholds.temperature", 89.0),
+    ("thresholds.vibration", 79.0),
+    # Data split boundaries
+    ("split_boundaries.train_end", 0.8),
+    ("split_boundaries.validation_end", 0.9),
+    ("split_boundaries", MISSING),
+    ("splits", {"train": "train", "validation": "test", "test": "validation"}),
+    ("columns.split", "other_split"),
+    # Final prediction threshold
+    ("final_model.decision_threshold", 0.5),
+    ("final_model.decision_threshold", 0.7464),
+    ("final_model.decision_threshold", "0.7463"),
+    ("final_model.decision_threshold", MISSING),
+    # Location of the historical record
+    ("final_model.artifacts.metadata", "other.json"),
+]
+
+
+def change(config: dict, path: str, value) -> None:
+    *parents, key = path.split(".")
+    for parent in parents:
+        config = config[parent]
+    if value is MISSING:
+        del config[key]
+    else:
+        config[key] = value
+
+
+@pytest.mark.parametrize(("path", "value"), PROTECTED_SETTINGS)
+def test_changed_protected_setting_stops_the_pipeline(project, monkeypatch, path, value):
+    """Even when config/modelling.yaml itself is edited (the changed file is the default here)."""
+    monkeypatch.setattr(rp, "DEFAULT_CONFIG_PATH", project.config_path)
+    monkeypatch.setattr(config_module, "DEFAULT_CONFIG_PATH", project.config_path)
+    change(project.config, path, value)
     project.write()
-    project.fails(ConfigError, f"differs from the frozen model.*{key}")
+
+    with pytest.raises(rp.PipelineError) as caught:
+        rp.run_pipeline(output_dir=project.out)
+    assert isinstance(caught.value.__cause__, ConfigError)
+    message = str(caught.value)
+    assert "Check configuration" in message and "differs from the frozen model" in message
+    assert path in message and "frozen: " in message                   # names setting and approved value
+    assert not project.out.exists()                                    # stopped before any work
+    assert not Path(project.config["paths"]["cleaned_csv"]).exists()
+
+
+def test_every_changed_setting_is_listed(project):
+    change(project.config, "thresholds.temperature", 70.0)
+    change(project.config, "final_model.decision_threshold", 0.5)
+    project.write()
+    project.fails(ConfigError, "final_model.decision_threshold: 0.5 .*thresholds.temperature: 70.0")
+
+
+def test_changed_setting_gives_a_clear_command_line_error(project, capsys):
+    change(project.config, "final_model.decision_threshold", 0.5)
+    project.write()
+    assert rp.main(["--config", str(project.config_path), "--output-dir", str(project.out)]) == 1
+    error = capsys.readouterr().err
+    assert "final_model.decision_threshold: 0.5 (frozen: 0.7463)" in error and "Traceback" not in error
+
+
+@pytest.mark.parametrize("key", ["model", "params", "decision_threshold", "model_columns", "random_state"])
+def test_approved_settings_must_match_the_historical_record(project, monkeypatch, tmp_path, key):
+    """Editing the approved list in the code is caught too, unless the record agrees."""
+    record = json.loads(rp.RECORD_PATH.read_text(encoding="utf-8"))
+    record[key] = "something else"
+    other = tmp_path / "record.json"
+    other.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(rp, "RECORD_PATH", other)
+    project.fails(ConfigError, f"differs from the frozen model - {key}")
+
+
+def test_missing_historical_record(project, monkeypatch, tmp_path):
+    monkeypatch.setattr(rp, "RECORD_PATH", tmp_path / "none.json")
+    project.fails(ConfigError, "Record of the frozen final model not found")
+
+
+def test_unprotected_settings_may_change(project):
+    """Sections that do not shape the final model do not block a run."""
+    project.config["importance"]["n_repeats"] = 5
+    project.config["models"]["random_forest"]["params"]["n_estimators"] = 10
+    project.write()
+    project.run()
+
+
+def test_project_config_keeps_the_evaluated_settings(config):
+    """Written out again here, independently of the list in the pipeline."""
+    assert config["models"]["hist_gradient_boosting"] == {"scale": False, "params": {
+        "learning_rate": 0.1, "max_iter": 100, "max_leaf_nodes": 31, "min_samples_leaf": 20,
+        "l2_regularization": 0.0, "class_weight": "balanced", "early_stopping": False}}
+    assert config["final_model"]["params"] == {
+        "learning_rate": 0.05, "max_iter": 100, "max_leaf_nodes": 15, "min_samples_leaf": 100}
+    assert config["final_model"]["decision_threshold"] == 0.7463
+    assert config["thresholds"] == {"temperature": 90.0, "vibration": 80.0}
+    assert config["random_state"] == 42
+
+
+def test_other_scikit_learn_version_is_refused(project, monkeypatch):
+    monkeypatch.setattr(rp.sklearn, "__version__", "0.0.0")
+    project.fails(ConfigError, "scikit-learn 0.0.0")
 
 
 # --- Failures ----------------------------------------------------------------------
@@ -294,6 +437,41 @@ def test_failed_run_keeps_the_previous_outputs(project, monkeypatch):
     assert {path.name: path.read_bytes() for path in project.out.iterdir()} == before
 
 
+@pytest.mark.parametrize("locked", sorted(OUTPUTS))
+@pytest.mark.parametrize("earlier_run", [True, False])
+def test_locked_output_file_never_leaves_mixed_outputs(project, monkeypatch, locked, earlier_run):
+    """E.g. the predictions CSV is open in Excel. The second run uses different data."""
+    before = {}
+    if earlier_run:
+        project.run()
+        before = {path.name: path.read_bytes() for path in project.out.iterdir()}
+    raw = make_raw()
+    raw["temperature"] += 3
+    project.write(raw)
+
+    original = rp.os.replace
+
+    def replace(source, target):
+        new_file = Path(target) == project.out / locked and Path(source).parent.name != "previous"
+        if new_file:
+            raise PermissionError("file is open in another program")
+        original(source, target)
+    monkeypatch.setattr(rp.os, "replace", replace)
+    with pytest.raises(rp.PipelineError, match="open in another program"):
+        project.run()
+    assert {path.name: path.read_bytes() for path in project.out.iterdir()} == before
+
+
+def test_saved_model_that_predicts_differently_is_refused(project, monkeypatch):
+    class OtherModel:
+        def predict_proba(self, X):
+            return np.zeros((len(X), 2))
+    monkeypatch.setattr(rp, "load_final_model", lambda *args: (OtherModel(), {}))
+    with pytest.raises(rp.PipelineError, match="does not reproduce"):
+        project.run()
+    assert not any(project.out.iterdir())
+
+
 # --- Command line and shell script -------------------------------------------------
 
 def test_command_line_success(project):
@@ -316,3 +494,32 @@ def test_shell_script_has_lf_endings_and_stops_on_errors():
     script = (REPO_ROOT / "run.sh").read_bytes()
     assert b"\r" not in script
     assert script.startswith(b"#!/usr/bin/env bash\n") and b"set -euo pipefail" in script
+
+
+def _run_script(project: Project, python: str) -> subprocess.CompletedProcess:
+    bash = shutil.which("bash")
+    if bash is None or "system32" in bash.lower() or "windowsapps" in bash.lower():   # WSL launcher
+        pytest.skip("bash (or Git Bash) is not available.")
+    return subprocess.run(
+        [bash, (REPO_ROOT / "run.sh").as_posix(), "--config", project.config_path.as_posix(),
+         "--output-dir", project.out.as_posix()],
+        cwd=project.folder, env={**os.environ, "PYTHON": python}, capture_output=True, text=True)
+
+
+def test_shell_script_runs_from_another_folder(project):
+    result = _run_script(project, Path(sys.executable).as_posix())
+    assert result.returncode == 0, result.stderr
+    assert "finished successfully" in result.stdout
+    assert {path.name for path in project.out.iterdir()} == OUTPUTS
+
+
+def test_shell_script_reports_a_failed_pipeline(project):
+    project.raw_csv.unlink()
+    result = _run_script(project, Path(sys.executable).as_posix())
+    assert result.returncode == 1
+    assert "Raw data not found" in result.stderr and "successfully" not in result.stdout
+
+
+def test_shell_script_reports_missing_python(project):
+    result = _run_script(project, "no-such-python")
+    assert result.returncode == 1 and "Python 3.11 or newer not found" in result.stderr
