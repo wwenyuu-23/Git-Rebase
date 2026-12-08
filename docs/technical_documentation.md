@@ -40,7 +40,8 @@ modelling.
 ## 2. Data cleaning
 
 Script: [src/clean_machine_readings.py](../src/clean_machine_readings.py). Run it from the repository root with
-`python src/clean_machine_readings.py`. The raw CSV is never overwritten.
+`python src/clean_machine_readings.py`, or reuse `clean_readings()` / `run_cleaning()` (added in PR #16). The raw CSV is
+never overwritten; `run_cleaning()` refuses an output path equal to its input.
 
 | Output (git-ignored) | Content |
 |---|---|
@@ -53,7 +54,7 @@ Script: [src/clean_machine_readings.py](../src/clean_machine_readings.py). Run i
 | 2. Missing values | Counts missing values before cleaning | Only `temperature`: 14,000 (14.0%) |
 | 3. Missing indicator | Adds `temperature_missing` (1 = originally missing) **before** imputing | 14,000 flagged |
 | 4. Temperature imputation | Fills each missing temperature with that machine's median (overall median as fallback) | 0 missing afterwards; machine medians 74.5–75.8 °C |
-| 5. Vibration | Keeps signed `vibration` unchanged, adds `vibration_abs = |vibration|` | 6,703 negative readings kept |
+| 5. Vibration | Keeps signed `vibration` unchanged, adds `vibration_abs` = abs(`vibration`) | 6,703 negative readings kept |
 | 6. Duplicates | Counts exact duplicates and repeated `machine_id` + `timestamp` keys | 0 and 0 |
 | 7. Timestamps | Parses with the explicit day-first format `%d/%m/%Y %H:%M` | 0 invalid |
 | 8. Categories | Checks `machine_status` ∈ {0,1,2}, `anomaly_flag` ∈ {0,1}, the 5 `failure_type` labels and the target | No unexpected values |
@@ -70,8 +71,8 @@ machine medians differ by at most 0.45 °C), but the modelling code removes it a
 
 ## 3. Chronological split
 
-The split is created once, in `02_feature_engineering.ipynb`, and stored in the `data_split` column. All later
-stages reuse it.
+The split was defined in `02_feature_engineering.ipynb` and is stored in the `data_split` column, which all later stages
+reuse. `src/feature_engineering.py` (PR #16) produces the same labels from `split_boundaries` in the config (0.70 / 0.85).
 
 | Split | Rows | Period | Positive rate | Role |
 |---|---|---|---|---|
@@ -84,12 +85,14 @@ stages reuse it.
 - Hyperparameter tuning uses `TimeSeriesSplit` **inside the training split** (see
   [model_evaluation.md §7](model_evaluation.md#7-hyperparameter-tuning)), so validation stays independent of tuning.
 
-**How the test split was used.** It was used for evaluation twice, and never to change a decision:
+**How the test split was used.** It was used at two evaluation points, and never to change a decision:
 
 1. **Feature engineering:** the frozen sensor thresholds and the rule `temperature > 90 OR vibration_abs > 80` were
    evaluated once on test (§4.4), after being chosen on training and validation.
 2. **Final model (Stage 4):** the final model was evaluated once on test, after the model and decision threshold
    were frozen in commit `7b4766a`. The rule was reported again on test as a reference.
+
+Re-running notebooks 02 and 06 repeats these same evaluations for reproduction; they are not new model selection.
 
 The test rows are also present when data is loaded (`prepare_datasets()` returns `X_test` / `y_test`), and the full
 dataset was seen in the EDA and in the cleaning-step imputation. The training and tuning functions never receive the
@@ -102,6 +105,9 @@ Notebook: [02_feature_engineering.ipynb](../02_feature_engineering.ipynb). Input
 Output (git-ignored): `data/feature_engineered_machine_readings.csv`. The notebook checks that the input is the
 corrected cleaned file (columns, time order, date range, `vibration_abs == |vibration|`), and an MD5 fingerprint
 confirms the cleaned file is not modified.
+
+`python -m src.feature_engineering` (PR #16) builds the same CSV without Jupyter, reusing `ThresholdFeatureEngineer` and
+the frozen config thresholds. The threshold analysis itself (§4.1–4.4) exists only in the notebook.
 
 ### 4.1 Why the thresholds had to be tested
 
@@ -316,7 +322,16 @@ through for possible ablations but are in no feature set.
 Transformers output pandas DataFrames, so feature names survive into permutation importance. scikit-learn is pinned
 to **1.9.1**. From 1.8, `LogisticRegression(penalty=...)` is deprecated, so regularisation is set through `C`.
 
-## 8. Reusable Python modules (`src/modelling/`)
+## 8. Reusable Python modules
+
+**Data stages (`src/`):**
+
+| Module | Main contents | Purpose |
+|---|---|---|
+| `clean_machine_readings.py` | `clean_readings()`, `run_cleaning()`, `build_report()` | Raw CSV → cleaned CSV and text report (§2). Imports no other project module, so it can be run by path |
+| `feature_engineering.py` | `engineer_features()`, `add_threshold_features()`, `add_chronological_split()`, `run_feature_engineering()` | Cleaned CSV → feature-engineered CSV (§3–4) |
+
+**Modelling package (`src/modelling/`):**
 
 | Module | Main contents | Purpose |
 |---|---|---|
@@ -389,9 +404,9 @@ with the provided builders; change behaviour through the config or `params=`.
 
 | Section | Content |
 |---|---|
-| `paths` | Feature-engineered CSV location |
+| `paths` | Raw, cleaned and feature-engineered CSV locations |
 | `columns` | Target, timestamp, split, group, imputed column, missing indicator, model inputs, leakage columns, stored engineered columns |
-| `splits` | Split labels |
+| `splits`, `split_boundaries` | Split labels; cumulative split fractions 0.70 / 0.85 |
 | `thresholds` | 90.0 / 80.0 (frozen) |
 | `feature_sets` | A, B, C (must match the notebook) |
 | `random_state` | 42 |
@@ -403,32 +418,42 @@ with the provided builders; change behaviour through the config or `params=`.
 
 ## 10. Environment and reproduction
 
-**Dependencies:** `requirements.txt` pins every package, including `scikit-learn==1.9.1` (group decision). The
+**Dependencies:** `requirements.txt` pins every direct dependency, including `scikit-learn==1.9.1` (group decision). The
 notebooks read that line and stop if a different scikit-learn version is installed. Results were produced with
 Python 3.14.2; the Docker image uses Python 3.11 (`python:3.11-slim`).
 
 ```bash
 pip install -r requirements.txt
 python src/clean_machine_readings.py                         # -> data/cleaned_machine_readings.csv
-jupyter nbconvert --to notebook --execute --inplace 02_feature_engineering.ipynb
+python -m src.feature_engineering
                                                              # -> data/feature_engineered_machine_readings.csv
 python -m src.modelling.run_training                         # initial models, about 40 s
 jupyter nbconvert --to notebook --execute notebooks/04_model_evaluation.ipynb        # about 5 min
 jupyter nbconvert --to notebook --execute notebooks/05_model_tuning_evaluation.ipynb # about 6–10 min
 jupyter nbconvert --to notebook --execute notebooks/06_final_model.ipynb             # saves final_model.joblib
-python -m pytest                                             # 141 tests
+python -m pytest                                             # 178 tests
 ```
 
 Results are reproducible with `random_state = 42`; only fit times change between runs. Generated CSVs and
 `saved_model/final_model.joblib` are git-ignored; results tables, figures and `model_metadata.json` are committed.
 
+**Saved model and pyarrow.** The project does not need pyarrow, so it is not in `requirements.txt`. When pyarrow happens
+to be installed, pandas 3 stores column labels as pyarrow strings. `GroupMedianImputer` keeps its medians as pandas
+objects with such labels, so a `final_model.joblib` saved there fails to load elsewhere with
+`No module named 'pyarrow'`. Fix: regenerate the file in an environment built only from `requirements.txt`. Checked on
+Python 3.11: the regenerated model has the same settings and exactly the recorded validation metrics. Running notebook
+06 also rewrites committed results, figures and metadata, so check `git status` afterwards.
+
 ## 11. Automated tests
 
-`python -m pytest` runs 141 tests. Tests that need the generated CSV are **skipped**, not failed, if it is missing,
+`python -m pytest` runs 178 tests: 141 from the modelling stages and 37 added by PR #16 (`test_cleaning.py`,
+`test_feature_engineering.py`). No test is permanently skipped or excluded. Tests that need the generated CSV are **skipped**, not failed, if it is missing,
 so check the summary line for skips.
 
 | Test file | Tests | Covers |
 |---|---|---|
+| `test_cleaning.py` | 16 | Cleaning rules, day-first timestamps, full-dataset results, file output, no overwriting of the input |
+| `test_feature_engineering.py` | 21 | Formulas and counts match the notebook, split sizes and order, invalid config or input rejected, command line |
 | `test_data.py` | 13 | Split sizes, chronological order, NaN restoration, X/y exclusions |
 | `test_group_median_imputer.py` | 17 | Training-only medians, fallbacks, no state change during `transform`, input validation |
 | `test_threshold_feature_engineer.py` | 10 | Exact formulas, strict `>` at the boundary, statelessness, refusal of NaN |
@@ -457,6 +482,7 @@ run `python -m pytest` before every push; never commit data or model binaries.
 | `feature/week7-model-training` | PR #10 (into the foundation branch), then PR #11 into `main`; PR #9 was closed unmerged |
 | `feature/week7-model-evaluation`, `feature/week7-model-tuning` | PR #12, remaining tuning commits in PR #13 |
 | `feature/week7-final-model` | PR #13 (`0b70103`) |
+| `feature/data-cleaning-feature-engineering` | PR #16 (`82307cb`) |
 
 Lesson from PRs #9–#11: always check that a PR's base is `main` before merging. The handover of 30 Nov 2026 recorded
 that PRs #8–#13 had no GitHub review on record and that a post-merge code review was still open.
@@ -477,6 +503,6 @@ This document and [model_evaluation.md](model_evaluation.md) consolidate:
 
 - Vibration is in **mm/s** (Problem Statement); earlier documents called the unit unconfirmed. The sign convention
   is still unexplained.
-- The test split was used **twice** for evaluation (threshold rule in feature engineering, final model in Stage 4),
+- The test split was used at **two** evaluation points (threshold rule in feature engineering, final model in Stage 4),
   not once. Earlier wording such as "before any code touched the test split" is corrected in §3.
 - Tuning, evaluation and the final model are complete; earlier "not yet done" statements are out of date.
