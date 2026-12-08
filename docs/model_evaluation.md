@@ -1,93 +1,157 @@
-# Model Evaluation (Week 7)
+# Model Evaluation — Machine Maintenance Prediction (EGT309)
 
-| Stage | Branch · notebook | Status |
+This document covers every modelling result from the untuned models to the final test evaluation: model choice,
+initial comparison, feature importance, tuning, PR curves, confusion matrices, overfitting, error analysis, final
+model selection, the decision threshold and the test result. Data preparation is described in
+[technical_documentation.md](technical_documentation.md).
+
+All numbers come from `docs/results/*.csv`, `saved_model/model_metadata.json` and the notebooks. Environment:
+Python 3.14.2, scikit-learn 1.9.1 (pinned), pandas 3.0.3, numpy 2.4.6, `random_state = 42`
+(`docs/results/model_evaluation_environment.json`, `tuning_environment.json`).
+
+| Stage | Notebook / code | Status |
 |---|---|---|
-| 2 | Permutation feature importance · `feature/week7-model-evaluation` · `notebooks/04_model_evaluation.ipynb` | ✅ Done; feature set D added by group decision |
-| 3 | Tuning, PR curves, confusion matrices, overfitting, error analysis · `feature/week7-model-tuning` · `notebooks/05_model_tuning_evaluation.ipynb` | ✅ Done (see the Stage 3 section below) |
-| 4 | Decision threshold, final model, one-time test evaluation, saving · `feature/week7-final-model` · `notebooks/06_final_model.ipynb` | ✅ Done: see `docs/final_model.md` |
-
-The test split is **not used** anywhere in Stages 2 and 3. It is used once, in Stage 4, after the final model and
-threshold were frozen (commit `7b4766a`).
+| Initial training | `python -m src.modelling.run_training` | ✅ Done |
+| Permutation importance, feature set D | [notebooks/04_model_evaluation.ipynb](../notebooks/04_model_evaluation.ipynb) | ✅ Done |
+| Tuning, PR curves, confusion matrices, overfitting, error analysis | [notebooks/05_model_tuning_evaluation.ipynb](../notebooks/05_model_tuning_evaluation.ipynb) | ✅ Done |
+| Final model, threshold, test evaluation, saving | [notebooks/06_final_model.ipynb](../notebooks/06_final_model.ipynb) | ✅ Done |
 
 ---
 
-## Stage 2 — Permutation feature importance
+## 1. Summary
 
-### 1. How to reproduce
+- **Final model:** tuned `HistGradientBoostingClassifier` on feature set D (temperature, vibration_abs,
+  high_temperature, high_vibration), alert if P(maintenance) ≥ **0.7463**.
+- **Test result (1–11 Mar 2025):** PR-AUC **0.6158** (no-skill 0.195), precision **1.000**, recall **0.404**, F1
+  **0.576**, 0 false alarms. Validation and test differ by less than 0.01 on every metric.
+- **At this threshold the alerts are identical to the rule** `temperature > 90 OR vibration_abs > 80`. The model's
+  added value is its probability ranking, which only matters at a lower threshold.
+- **About 60% of maintenance cases look normal on every sensor** and are missed by every model. This caps any
+  sensor-only model on this dataset.
 
-```bash
-python -m pytest tests/test_importance.py tests/test_evaluation.py   # 18 tests, about 25 s
-jupyter nbconvert --to notebook --execute notebooks/04_model_evaluation.ipynb   # about 5 min
-```
+## 2. Evaluation design
 
-The notebook re-fits the existing 12 pipelines once with `run_initial_experiments()` (training split only), trains
-feature set D with `train_candidate_feature_sets()` (section 7), then measures importance on the validation split
-for 12 experiments (3 models × sets A, B, C, D).
+### 2.1 Data use
 
-**Environment:** Python 3.14.2, **scikit-learn 1.9.1** (pinned in `requirements.txt` by group decision), pandas 3.0.3,
-numpy 2.4.6, recorded in `docs/results/model_evaluation_environment.json`. The notebook stops with an error if
-another scikit-learn version is installed.
-
-- `docs/results/initial_model_comparison.csv` and its figure were regenerated with 1.9.1 using the unchanged
-  training command, and the notebook's re-fit reproduces them exactly.
-- The first run used scikit-learn 1.8.0: Logistic Regression was identical, and the tree models differed by at most
-  0.0033 PR-AUC.
-- Versions 1.9.0 and 1.9.1 give identical results.
-
-| Validation PR-AUC (this environment) | A | B | C | D |
+| Split | Rows | Period | Positives | Used for |
 |---|---|---|---|---|
-| Logistic Regression | 0.5012 | 0.6013 | 0.6013 | 0.6013 |
-| Random Forest | 0.6074 | 0.6047 | 0.6047 | 0.6046 |
-| HistGradientBoosting | 0.6157 | 0.6183 | 0.6183 | 0.6183 |
+| Train | 70,000 | 1 Jan – 18 Feb 2025 | 13,752 (19.65%) | fitting every model; `TimeSeriesSplit` tuning |
+| Validation | 15,000 | 18 Feb – 1 Mar 2025 | 3,017 (20.11%) | comparing models, feature sets, tuned vs original; choosing the final model and threshold |
+| Test | 15,000 | 1 Mar – 11 Mar 2025 | 2,928 (19.52%) | final checks only |
 
-### 2. Method
+**How the test split was used:**
 
-Permutation importance means: shuffle one column of the validation data, re-score the fitted model, and record the
-drop in score. Settings come from `config/modelling.yaml`, section `importance`:
+1. In feature engineering, the frozen thresholds and the rule `temperature > 90 OR vibration_abs > 80` were checked
+   once on test (precision 1.000, recall 0.404; [technical_documentation.md §4.4](technical_documentation.md#44-one-time-test-check-of-the-frozen-thresholds)).
+2. The model stages (initial training, importance, tuning) did not use the test split.
+3. In Stage 4 the final model was evaluated on test **once**, after its settings and threshold were frozen in commit
+   `7b4766a`. The rule and the no-skill baseline were reported on test alongside it as references. No other tuned
+   model was run on test.
 
-| Setting | Value |
+Test results were never used to change a decision.
+
+### 2.2 Metrics
+
+| Metric | Type | Why |
+|---|---|---|
+| **PR-AUC** (average precision) | Threshold-independent, from `predict_proba` | Main metric. Suited to the 4 : 1 imbalance; no-skill level equals the positive rate (about 0.20) |
+| ROC-AUC | Threshold-independent | For completeness; looks more optimistic than PR-AUC under imbalance |
+| Precision, recall, F1 (class 1) | At an operating point | Alert quality, share of cases caught, balance of the two |
+| Confusion matrix, alert rate | At the same operating point | False alarms (FP) and missed cases (FN) in readings |
+
+Accuracy is not used: always predicting "no maintenance" already scores about 80%. Until Stage 4 every
+probabilistic model was compared at a **provisional cut-off of 0.5**; the threshold rule is reported at its single
+operating point, without PR-AUC.
+
+## 3. Baselines and why these three models
+
+| Baseline | Why |
 |---|---|
-| Scoring | `average_precision` (PR-AUC) |
-| Repeats | 20 |
-| `random_state` | 42 |
-| Data | validation split (15,000 readings, 18 Feb – 1 Mar 2025) |
+| `DummyClassifier(strategy="prior")` | No-skill reference: PR-AUC equals the positive rate, recall 0 |
+| `DummyClassifier(strategy="stratified")` | Random guesses at the training positive rate; non-zero recall |
+| Threshold rule `temperature > 90 OR vibration_abs > 80` | Simplest serious alternative (`ThresholdRuleClassifier`); any model must justify its complexity against it |
 
-Two levels are measured because the engineered features are built **inside** each pipeline:
+| Model | Untuned configuration | Why it suits this data |
+|---|---|---|
+| Logistic Regression | `StandardScaler` → `C=1.0`, `class_weight="balanced"`, `solver="lbfgs"`, `max_iter=2000` | Interpretable linear baseline. It cannot form a step at 90 °C from raw temperature alone, so it shows most clearly whether the engineered flags add value |
+| Random Forest | 100 trees, unlimited depth, `max_features="sqrt"`, `class_weight="balanced_subsample"` | Learns thresholds and interactions natively; robust to irrelevant features |
+| HistGradientBoosting | `learning_rate=0.1`, `max_iter=100`, `max_leaf_nodes=31`, `min_samples_leaf=20`, `class_weight="balanced"`, `early_stopping=False` | Typically strongest on tabular data; fast on 70,000 rows. Early stopping is off because it would make a random, non-chronological internal split |
+
+Class imbalance is handled with class weights only (no resampling). Every model was trained on feature sets A, B and
+C, giving 12 pipelines including the 3 baselines.
+
+## 4. Initial (untuned) comparison
+
+Source: [results/initial_model_comparison.csv](results/initial_model_comparison.csv) ·
+[figures/initial_model_comparison.png](figures/initial_model_comparison.png). Validation split, 3,017 positives.
+
+| Model | Set | PR-AUC | ROC-AUC | Precision @0.5 | Recall @0.5 | F1 @0.5 | FP | FN |
+|---|---|---|---|---|---|---|---|---|
+| Dummy (prior) | – | 0.2011 | 0.5000 | 0.0000 | 0.0000 | 0.0000 | 0 | 3,017 |
+| Dummy (stratified) | – | 0.2030 | 0.5055 | 0.2101 | 0.2045 | 0.2073 | 2,319 | 2,400 |
+| Threshold rule | rule | – | – | 1.0000 | 0.4107 | 0.5822 | 0 | 1,778 |
+| Logistic Regression | A | 0.5012 | 0.6860 | 0.2962 | 0.6062 | 0.3980 | 4,345 | 1,188 |
+| Logistic Regression | B | 0.6013 | 0.7022 | 1.0000 | 0.4107 | 0.5822 | 0 | 1,778 |
+| Logistic Regression | C | 0.6013 | 0.7022 | 1.0000 | 0.4107 | 0.5822 | 0 | 1,778 |
+| Random Forest | A | 0.6074 | 0.7199 | 0.9992 | 0.4110 | 0.5824 | 1 | 1,777 |
+| Random Forest | B | 0.6047 | 0.7082 | 0.7585 | 0.4382 | 0.5555 | 421 | 1,695 |
+| Random Forest | C | 0.6047 | 0.7073 | 0.7536 | 0.4379 | 0.5539 | 432 | 1,696 |
+| HistGradientBoosting | A | 0.6157 | 0.7236 | 0.8947 | 0.4170 | 0.5688 | 148 | 1,759 |
+| HistGradientBoosting | B | 0.6183 | 0.7227 | 0.9281 | 0.4150 | 0.5735 | 97 | 1,765 |
+| HistGradientBoosting | C | 0.6183 | 0.7227 | 0.9281 | 0.4150 | 0.5735 | 97 | 1,765 |
+
+| Train → validation PR-AUC | A | B | C |
+|---|---|---|---|
+| Logistic Regression | 0.4888 → 0.5012 | 0.5951 → 0.6013 | 0.5951 → 0.6013 |
+| Random Forest | 1.0000 → 0.6074 | 0.9997 → 0.6047 | 0.9997 → 0.6047 |
+| HistGradientBoosting | 0.7117 → 0.6157 | 0.6658 → 0.6183 | 0.6658 → 0.6183 |
+
+- Every model is far above the no-skill PR-AUC (about 0.20).
+- **B vs A:** the engineered flags raise Logistic Regression from 0.501 to 0.601; the tree models change by at most
+  0.003. **C vs B:** `combined_sensor_risk` makes almost no difference.
+- At 0.5, Logistic Regression on B/C makes exactly the rule's predictions; no model clearly beats the rule's F1.
+- **Overfitting:** untuned Random Forest fits training almost perfectly (PR-AUC ≈ 1.0) but scores about 0.60 on
+  validation.
+
+These results were first produced with scikit-learn 1.8.0 and regenerated with the pinned 1.9.1: Logistic
+Regression and the baselines are identical, and the tree models differed by at most 0.0033 PR-AUC (1.9.0 and 1.9.1
+are identical).
+
+## 5. Feature importance
+
+### 5.1 Method
+
+Permutation importance: shuffle one column of the **validation** data, re-score the fitted model, record the drop in
+PR-AUC. 20 repeats, `random_state = 42` (`config/modelling.yaml` → `importance`; code
+[src/modelling/importance.py](../src/modelling/importance.py)).
 
 | Level | What is shuffled | What it measures |
 |---|---|---|
-| `raw_input` | One of the 8 original input columns, before the full pipeline | Reliance on a sensor **including** every feature derived from it |
-| `model_input` | One column of the matrix the classifier receives (`pipeline[:-1].transform(X_val)`, so 5/7/6 columns for A/B/C, scaled for Logistic Regression), scored with `pipeline.named_steps["model"]` | Reliance on each **individual** feature |
+| `raw_input` | One of the 8 original input columns, before the full pipeline | Reliance on a sensor including every feature derived from it |
+| `model_input` | One column of the matrix the classifier receives | Reliance on each individual feature |
 
-Code: `src/modelling/importance.py`, tested by `tests/test_importance.py`. The tests check that:
-- the classifier is the pipeline's own fitted object,
-- the transformed columns match the classifier's fitted order,
-- scoring the transformed matrix reproduces the pipeline's probabilities,
-- unused inputs score exactly 0,
-- results are reproducible and the inputs are never modified.
+A contribution is **reliably positive** (†) when `mean − 2 × SD > 0` over the 20 shuffles; this is a screening rule,
+not a significance test. Results: [results/permutation_importance_summary.csv](results/permutation_importance_summary.csv)
+(162 rows) and [results/permutation_importance_repeats.csv](results/permutation_importance_repeats.csv) (3,240 shuffles).
 
-A contribution is called **reliably positive** when `mean − 2 × SD > 0` over the 20 shuffles. The SD reflects shuffle
-randomness only, so this is a screening rule, not a significance test.
-
-### 3. Results
+### 5.2 Results
 
 **Raw-input level** (mean drop in validation PR-AUC):
 
 | Input | LR A | LR B | LR C | RF A | RF B | RF C | HGB A | HGB B | HGB C |
 |---|---|---|---|---|---|---|---|---|---|
-| temperature | 0.274 | 0.329 | 0.330 | 0.349 | 0.341 | 0.341 | 0.372 | 0.374 | 0.374 |
+| temperature | 0.274 | 0.329 | 0.329 | 0.348 | 0.341 | 0.341 | 0.372 | 0.374 | 0.374 |
 | vibration_abs | 0.050 | 0.147 | 0.146 | 0.156 | 0.164 | 0.163 | 0.095 | 0.094 | 0.094 |
-| humidity | 0.000 | 0 | 0 | 0.003 | 0 | 0 | −0.002 | 0 | 0 |
+| humidity | 0.000 | 0 | 0 | 0.003 | 0 | 0 | −0.001 | 0 | 0 |
 | pressure | 0.000 | 0 | 0 | 0.000 | 0 | 0 | −0.002 | 0 | 0 |
 | energy_consumption | 0.000 | 0 | 0 | 0.005 | 0 | 0 | 0.000 | 0 | 0 |
 | machine_id | 0.000 | 0.000 | 0.000 | 0.000 | −0.002 | −0.001 | 0.000 | 0.001 | 0.001 |
 | vibration (signed), temperature_missing | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
-- Signed `vibration` and `temperature_missing` are inputs but feed no feature set, so they are exactly 0, which is a
-  sanity check.
-- `machine_id` only selects which median fills a missing temperature.
+Signed `vibration` and `temperature_missing` feed no feature set, so exactly 0 is a sanity check. `machine_id` only
+selects which median fills a missing temperature.
 
-**Model-input level, feature sets B / C** (mean drop; † = reliably positive):
+**Model-input level, sets B / C:**
 
 | Feature | LR B | LR C | RF B | RF C | HGB B | HGB C |
 |---|---|---|---|---|---|---|
@@ -99,297 +163,295 @@ randomness only, so this is a screening rule, not a significance test.
 | vibration_excess | −0.001 | −0.001 | 0.011† | 0.008† | 0 | 0 |
 | combined_sensor_risk | 0.000 | – | 0 | – | 0 | – |
 
-On feature set A (model-input = raw-input level), the three models rely on `temperature` (0.27–0.37) and
-`vibration_abs` (0.05–0.16) and on nothing else.
+**Correlated features** (temperature family shuffled together vs the sum of its columns, set B): Logistic Regression
+0.329 vs 0.138 (gap 0.191), Random Forest 0.341 vs 0.106 (gap 0.235), HistGradientBoosting 0.374 vs 0.386 (gap
+−0.012). A large positive gap means the columns substitute for each other.
 
-**Correlated-feature check** (temperature family = `temperature`, `high_temperature`, `temperature_excess`):
+Figures: [importance_logistic_regression.png](figures/importance_logistic_regression.png),
+[importance_random_forest.png](figures/importance_random_forest.png),
+[importance_hist_gradient_boosting.png](figures/importance_hist_gradient_boosting.png),
+[importance_algorithm_comparison.png](figures/importance_algorithm_comparison.png),
+[importance_feature_set_comparison.png](figures/importance_feature_set_comparison.png).
 
-| Set B | Shuffled together (raw level) | Sum of individual columns | Gap |
-|---|---|---|---|
-| Logistic Regression | 0.329 | 0.138 | 0.191 |
-| Random Forest | 0.341 | 0.106 | 0.235 |
-| HistGradientBoosting | 0.374 | 0.386 | −0.012 |
+### 5.3 Findings
 
-A large positive gap means the columns substitute for each other: each one looks small when shuffled alone.
+1. **Temperature is the key sensor** for all three algorithms (0.27–0.37 PR-AUC when shuffled). **Vibration
+   magnitude is second** (0.05–0.16). **Humidity, pressure and energy consumption are not useful** (at most 0.005).
+2. Logistic Regression and HistGradientBoosting rely on the flags `high_temperature` and `high_vibration`; Random
+   Forest spreads its reliance over correlated substitutes.
+3. `temperature_excess`, `vibration_excess` and `combined_sensor_risk` add no information beyond the flags.
+4. Feature engineering helps **Logistic Regression only** (PR-AUC 0.501 → 0.601); the trees already find the
+   90 °C / 80 mm/s steps in the raw values.
 
-Figures, all in `docs/figures/`:
+## 6. Feature set D (group decision)
 
-| Figure | What it shows |
-|---|---|
-| `importance_logistic_regression.png` | Logistic Regression, model-input level, sets A–D |
-| `importance_random_forest.png` | Random Forest, model-input level, sets A–D |
-| `importance_hist_gradient_boosting.png` | HistGradientBoosting, model-input level, sets A–D |
-| `importance_algorithm_comparison.png` | The three algorithms on set B, both levels |
-| `importance_feature_set_comparison.png` | Sets A–D compared at the raw-input level |
+**Decision:** test **feature set D** = `temperature`, `vibration_abs`, `high_temperature`, `high_vibration`, dropping
+the three features that added nothing. A, B and C stay unchanged for comparison. D is defined in
+`config/modelling.yaml` → `evaluation.candidate_feature_sets` and trained by `train_candidate_feature_sets()`.
 
-Tables, in `docs/results/`:
-- `permutation_importance_summary.csv`: 162 rows of mean, SD, min, max, rank and baseline score (sets A–D).
-- `permutation_importance_repeats.csv`: 3,240 individual shuffles.
-
-### 4. Findings
-
-1. **Temperature is the key sensor for all three algorithms.** It costs 0.27–0.37 PR-AUC when shuffled. **Absolute
-   vibration is second** (0.05–0.16). **Humidity, pressure and energy consumption are not useful**: at most 0.005,
-   and sometimes slightly negative.
-2. **The algorithms agree on the sensors but use different columns.**
-   - Logistic Regression and HistGradientBoosting rely on the binary flags `high_temperature` and `high_vibration`.
-   - Random Forest spreads its reliance over correlated substitutes: raw temperature and vibration plus every
-     engineered column.
-3. **Useful engineered features:** `high_temperature` and `high_vibration` are reliably important for every model.
-4. **Engineered features with no added information:**
-   - `temperature_excess` and `vibration_excess` add nothing beyond the flags. They are 0 for HistGradientBoosting
-     and about 0 for Logistic Regression. Random Forest uses them only as substitutes.
-   - `combined_sensor_risk` is 0 for every model, and set C matches set B.
-5. **Feature engineering helps Logistic Regression only.**
-   - With the flags it extracts more from both sensors (temperature 0.274 → 0.329, vibration_abs 0.050 → 0.147) and
-     its PR-AUC rises from 0.501 to 0.601.
-   - The tree models already find the 90 °C / 80 steps in the raw values, so their sensor reliance and PR-AUC barely
-     change (≤ 0.003).
-
-### 5. Limitations
-
-1. **Correlated features.** Shuffling one column at a time under-states features that have substitutes. This is
-   clearest for Random Forest: the temperature family is worth 0.341 together but 0.106 as a sum of columns.
-   One-at-a-time shuffling also creates unrealistic rows (e.g. `high_temperature = 1` at 70 °C). The raw-input level
-   is the better guide to *sensor* importance.
-2. **Model reliance, not causation.** The results show what the fitted models depend on to predict this dataset's
-   label. The label appears to be generated by a step at 90 °C / 80 (see the feature engineering report); the
-   results do not show a physical mechanism.
-3. **One validation window.** The ± values reflect shuffle randomness only, not variation across time periods or
-   re-trained models.
-4. **Untuned models.** Random Forest is unpruned and fits the training data almost perfectly. Importances may change
-   after tuning (Stage 3/4).
-5. **Metric-specific.** Rankings are for PR-AUC. A recall-at-threshold metric could rank features differently.
-6. **Environment-specific.** The tree models' values can shift slightly with other scikit-learn versions.
-
-### 6. Limitation specific to feature set D
-
-D was chosen by looking at **validation** importance, so its validation score is slightly optimistic. The untouched
-test split gives the independent check in Stage 4.
-
----
-
-## 7. Group decision: feature set D
-
-**Decision:** test a reduced **feature set D** = `temperature`, `vibration_abs`, `high_temperature`,
-`high_vibration`. It drops `temperature_excess`, `vibration_excess` and `combined_sensor_risk`, which added no
-information (section 4). Sets A, B and C are kept unchanged for comparison.
-
-**Implementation:**
-- D lives in `config/modelling.yaml` under `evaluation.candidate_feature_sets`, **not** under `feature_sets`. That
-  section must stay identical to the feature engineering notebook, and a test enforces this. The initial experiment
-  (`run_initial_experiments`, 12 pipelines) is unchanged.
-- `src/modelling/evaluation.py` (`train_candidate_feature_sets`) trains D with the same `build_model_pipeline`,
-  training-only fit and `evaluate_trained` metrics.
-- `tests/test_evaluation.py` (5 tests) checks four things:
-  - D's exact columns,
-  - rejection of leakage columns and of label clashes,
-  - that every model receives exactly D,
-  - that the results format and splits match the initial experiment (train and validation only).
-
-**Results (validation):**
-
-| Model | PR-AUC B (7 cols) | PR-AUC D (4 cols) | F1 @0.5 B | F1 @0.5 D |
+| Untuned, validation | PR-AUC B (7 cols) | PR-AUC D (4 cols) | F1 @0.5 B | F1 @0.5 D |
 |---|---|---|---|---|
 | Logistic Regression | 0.6013 | 0.6013 | 0.5822 | 0.5822 |
 | Random Forest | 0.6047 | 0.6046 | 0.5555 | 0.5542 |
 | HistGradientBoosting | 0.6183 | 0.6183 | 0.5735 | 0.5735 |
 
-**Importance on D (model-input level, all reliably positive except the ≈ 0 values):**
-
-| Model | temperature | vibration_abs | high_temperature | high_vibration |
+| Model-input importance on D | temperature | vibration_abs | high_temperature | high_vibration |
 |---|---|---|---|---|
 | Logistic Regression | 0.001 | −0.001 | **0.225** | **0.236** |
 | Random Forest | **0.163** | 0.050 | 0.049 | 0.022 |
 | HistGradientBoosting | 0.016 | 0.000 | **0.370** | **0.082** |
 
-**Why D is preferred as a candidate:**
-1. **Same performance as B with 4 inputs instead of 7.** It is simpler to explain, maintain and deploy.
-2. **Clearer importances.** With fewer substitute columns, the substitution gap for the temperature family falls:
+**Why D:** the same performance as B with 4 inputs instead of 7; clearer importances (temperature-family
+substitution gap falls from 0.191 to 0.031 for Logistic Regression and from 0.235 to 0.129 for Random Forest); and
+no sensor information lost (raw-input temperature 0.256 and vibration_abs 0.216 for Logistic Regression on D).
 
-   | Temperature family | Gap on B | Gap on D |
-   |---|---|---|
-   | Logistic Regression | 0.191 | 0.031 |
-   | Random Forest | 0.235 | 0.129 |
+**Caveat:** D was chosen by looking at validation importance, so its validation score is slightly optimistic.
 
-   Individual importances are therefore closer to each sensor's real contribution.
-3. **No sensor information lost.** Raw-input importance of temperature and vibration on D is the same as on B for
-   the trees. Logistic Regression shares it more evenly (temperature 0.256, vibration_abs 0.216) at the same PR-AUC.
+## 7. Hyperparameter tuning
 
-**Effect on later stages:**
-- Stage 3 (PR curves, confusion matrices, overfitting, error analysis) covers **12 experiments**: 3 models × A, B,
-  C, D.
-- Stage 4 compares D with the other sets when recommending the final model. If D ties with B, D is preferred
-  because it is simpler.
+Code: [src/modelling/tuning.py](../src/modelling/tuning.py) · settings: `config/modelling.yaml` → `tuning`.
 
-### Group decision: scikit-learn version
-- **Decided:** use the newest release, **scikit-learn 1.9.1**, pinned in `requirements.txt`. Every team member should
-  run `pip install -r requirements.txt` before producing results.
+**Why:** under chronological CV, untuned Random Forest scored 0.9998 PR-AUC on its own training rows but 0.595 on
+held-out folds; Gradient Boosting had a moderate gap (0.710 vs 0.603).
 
----
+**How:**
 
-## Stage 3 — Hyperparameter tuning and evaluation
-
-Notebook: `notebooks/05_model_tuning_evaluation.ipynb` (about 6–10 min). New code: `src/modelling/tuning.py` and
-`src/modelling/diagnostics.py`, tested by `tests/test_tuning.py` (8 tests) and `tests/test_diagnostics.py` (4 tests).
-Settings are in `config/modelling.yaml` → `tuning`. Environment: Python 3.14.2, scikit-learn 1.9.1, `random_state = 42`.
-
-### 1. Why tuning was necessary
-The initial models used library defaults. Under chronological CV, untuned Random Forest scored **0.9998** PR-AUC on
-its own training rows but **0.595** on held-out folds: it memorised the training data. Gradient Boosting had a
-moderate gap (0.710 vs 0.603). Tuning looks for settings that predict *later* readings well.
-
-### 2. How TimeSeriesSplit was used
-- `TimeSeriesSplit(n_splits=5, gap=0)` on the **training split only** (70,000 readings, 1 Jan – 18 Feb, verified in
-  time order with no duplicate timestamps).
-- Each fold fits on all earlier readings (11,670 → 58,334) and scores the next 11,666 (≈ 8 days). Maintenance
-  rates in the scoring blocks are 19.1–20.2%.
-- The full pipeline (impute → engineer → select → [scale] → model) is refitted inside every fold. A test checks that
-  each fold's imputer learns its medians from that fold's rows only.
-- `gap = 0` is justified: labels are not carried over between a machine's consecutive readings. After a maintenance
-  reading the next reading needs maintenance 20.2% of the time, vs 19.5% after a normal one.
-- Validation (18 Feb – 1 Mar) was used only **after** tuning, to compare tuned and original models. The test split
-  was not used.
-- Tuning was done on **feature set D**. The tuned settings were then re-fitted on A, B and C as a robustness check.
+- `TimeSeriesSplit(n_splits=5, gap=0)` on the **training split only**. Each fold fits on all earlier readings
+  (11,670 → 58,334) and scores the next 11,666 (≈ 8 days); scoring blocks have maintenance rates of 19.1–20.2%.
+- The whole pipeline is refitted inside every fold, so each fold's imputer learns only from that fold's rows.
+- `gap = 0` is justified: after a maintenance reading the same machine's next reading needs maintenance 20.2% of the
+  time, vs 19.5% after a normal one, so labels do not carry over.
+- Scoring: `average_precision`. Tuning was done on **feature set D**; the tuned settings were then re-fitted on A, B
+  and C as a robustness check. Validation was used only afterwards.
 
 | Model | Search | Space | Best settings |
 |---|---|---|---|
 | Logistic Regression | grid, 4 configs | `C` ∈ {0.01, 0.1, 1, 10} | `C = 10` |
 | Random Forest | randomized, 20 of 288 | `n_estimators`, `max_depth`, `min_samples_leaf`, `min_samples_split`, `max_features` | 300 trees, `max_depth = 5`, `min_samples_leaf = 20`, `min_samples_split = 10`, `max_features = 1.0` |
-| Gradient Boosting | randomized, 16 of 54 | `learning_rate`, `max_iter`, `max_leaf_nodes`, `min_samples_leaf` | `learning_rate = 0.05`, 100 rounds, 15 leaves, `min_samples_leaf = 100` |
+| HistGradientBoosting | randomized, 16 of 54 | `learning_rate`, `max_iter`, `max_leaf_nodes`, `min_samples_leaf` | `learning_rate = 0.05`, 100 rounds, 15 leaves, `min_samples_leaf = 100` |
 
-With 4 features, `max_features = sqrt` equals 0.5 (2 features), so only `sqrt` and 1.0 were searched. Class
-weighting is unchanged, and Gradient Boosting's `early_stopping=False` is kept, because early stopping would carve
-out a random, non-chronological split.
+Every searched configuration: [results/tuning_cv_results.csv](results/tuning_cv_results.csv) ·
+[figures/tuning_timeseries_folds.png](figures/tuning_timeseries_folds.png) ·
+[figures/tuning_random_forest_search.png](figures/tuning_random_forest_search.png).
 
-### 3–5. Tuned vs original (feature set D)
+## 8. Tuned vs untuned (feature set D)
 
-| Model | Version | Train PR-AUC | CV PR-AUC (± SD) | **Validation PR-AUC** | Val precision @0.5 | Val recall @0.5 | Val F1 @0.5 | Val FP | Val FN |
-|---|---|---|---|---|---|---|---|---|---|
-| Logistic Regression | original | 0.595 | 0.594 ± 0.004 | 0.6013 | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
-| Logistic Regression | tuned | 0.595 | 0.594 ± 0.004 | 0.6012 | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
-| Random Forest | original | **0.9996** | 0.595 ± 0.005 | 0.6046 | 0.758 | 0.437 | 0.554 | 421 | 1,699 |
-| Random Forest | tuned | 0.616 | 0.607 ± 0.007 | **0.6217** | 0.998 | 0.412 | 0.583 | 2 | 1,775 |
-| Gradient Boosting | original | 0.666 | 0.603 ± 0.010 | 0.6183 | 0.928 | 0.415 | 0.574 | 97 | 1,765 |
-| Gradient Boosting | tuned | 0.630 | 0.606 ± 0.008 | **0.6232** | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
-| Threshold rule | – | – | – | – | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
+Source: [results/tuned_vs_original_comparison.csv](results/tuned_vs_original_comparison.csv) ·
+[figures/tuned_vs_original.png](figures/tuned_vs_original.png).
 
-**Random Forest overfitting.**
-- **The fix:** tree depth is the decisive setting. Average gap by depth across the sampled configurations:
+| Model | Version | Train PR-AUC | CV PR-AUC (± SD) | **Val PR-AUC** | Val ROC-AUC | Val precision @0.5 | Val recall @0.5 | Val F1 @0.5 | Val FP | Val FN |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Logistic Regression | original | 0.5951 | 0.5941 ± 0.0042 | 0.6013 | 0.7022 | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
+| Logistic Regression | tuned | 0.5951 | 0.5942 ± 0.0044 | 0.6012 | 0.7020 | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
+| Random Forest | original | **0.9996** | 0.5953 ± 0.0052 | 0.6046 | 0.7081 | 0.758 | 0.437 | 0.554 | 421 | 1,699 |
+| Random Forest | tuned | 0.6161 | 0.6069 ± 0.0069 | **0.6217** | 0.7268 | 0.998 | 0.412 | 0.583 | 2 | 1,775 |
+| HistGradientBoosting | original | 0.6658 | 0.6025 ± 0.0095 | 0.6183 | 0.7227 | 0.928 | 0.415 | 0.574 | 97 | 1,765 |
+| HistGradientBoosting | tuned | 0.6303 | 0.6059 ± 0.0080 | **0.6232** | 0.7290 | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
+| Threshold rule | – | – | – | – | – | 1.000 | 0.411 | 0.582 | 0 | 1,778 |
 
-  | `max_depth` | 5 | 10 | 20 | None |
-  |---|---|---|---|---|
-  | Overfitting gap | 0.016 | 0.068 | 0.156 | 0.193 |
+- **Random Forest** gained most: validation PR-AUC +0.017, and the train–validation gap fell from +0.395 to −0.006.
+  Tree depth was decisive.
+- **HistGradientBoosting** improved slightly (+0.005) and its gap fell from 0.048 to 0.007.
+- **Logistic Regression** did not change (`C` moves CV PR-AUC by ≤ 0.001) and never overfitted.
+- All fit times are under 3 s.
 
-  Held-out PR-AUC is 0.606 at depths 5 and 10, and 0.602 at 20 or unlimited. Larger leaves help somewhat; the
-  other settings change PR-AUC by ≤ 0.002.
-- **The result:** the train–validation gap fell from **+0.395 to −0.006**, while validation PR-AUC *rose* by
-  **0.017**.
+**Tuned settings on every feature set** ([results/tuned_feature_set_comparison.csv](results/tuned_feature_set_comparison.csv)):
 
-**Logistic Regression** did not improve: `C` changes CV PR-AUC by ≤ 0.001, and it never overfitted.
-
-**Gradient Boosting** improved slightly (+0.005 validation PR-AUC), and its gap fell from 0.048 to 0.007. A smaller
-learning rate and smaller trees reduce memorisation.
-
-All fit times are under 3 s. Every searched configuration is in `docs/results/tuning_cv_results.csv`, and the
-comparison table is in `docs/results/tuned_vs_original_comparison.csv`.
-
-### 6. Best tuned configuration on validation
-
-| Validation PR-AUC (tuned settings) | A | B | C | D |
+| Validation PR-AUC | A | B | C | D |
 |---|---|---|---|---|
-| Logistic Regression | 0.501 | 0.601 | 0.601 | 0.601 |
-| Random Forest | **0.624** | 0.622 | 0.622 | 0.622 |
-| Gradient Boosting | 0.620 | **0.623** | **0.623** | **0.623** |
+| Logistic Regression | 0.5012 | 0.6013 | 0.6012 | 0.6012 |
+| Random Forest | **0.6240** | 0.6217 | 0.6217 | 0.6217 |
+| HistGradientBoosting | 0.6200 | **0.6232** | **0.6232** | **0.6232** |
 
-- **Strongest models:** tuned Gradient Boosting (0.623 on B/C/D) and tuned Random Forest (0.622–0.624). The
-  difference (≤ 0.003) is smaller than the CV fold-to-fold spread (±0.007), so the two are practically tied.
-- **Feature set D** matches B and C with 4 columns.
-- **Logistic Regression** needs the engineered flags (A: 0.501).
+Tuned HistGradientBoosting and tuned Random Forest are practically tied: their differences (≤ 0.003) are smaller than
+the CV fold-to-fold spread (about ±0.007). D matches B and C with fewer columns; Logistic Regression needs the flags.
 
-Source: `docs/results/tuned_feature_set_comparison.csv`.
+## 9. PR curves
 
-### 7. What the PR curves reveal
-(`docs/figures/pr_curves_original_vs_tuned.png`, `pr_curves_feature_sets.png`)
-- **Every model reaches precision 1.0 up to recall ≈ 0.41, which is exactly the threshold rule's operating point.**
-  Every model ranks the high-temperature and high-vibration readings first.
-- **Beyond that point precision collapses.** For tuned Gradient Boosting:
+Figures: [pr_curves_original_vs_tuned.png](figures/pr_curves_original_vs_tuned.png),
+[pr_curves_feature_sets.png](figures/pr_curves_feature_sets.png).
 
-  | Recall | 0.45 | 0.50 | 0.60 | 0.80 |
-  |---|---|---|---|---|
-  | Precision | 0.73 | 0.54 | 0.38 | 0.24 |
-
-  No-skill precision is 0.20.
-- **Tuning improves this region.** At recall 0.5, Random Forest's precision rises from 0.49 to 0.54 and Gradient
+- **Every model reaches precision 1.0 up to recall ≈ 0.41**, exactly the threshold rule's operating point: all models
+  rank the high-temperature and high-vibration readings first.
+- **Beyond that point precision collapses.** Tuned HistGradientBoosting: precision 0.73 at recall 0.45, 0.54 at 0.50,
+  0.38 at 0.60, 0.24 at 0.80 (no-skill 0.20).
+- **Tuning improves this region:** at recall 0.5, Random Forest's precision rises from 0.49 to 0.54 and Gradient
   Boosting's from 0.53 to 0.54. That is where the PR-AUC gains come from.
 - At high precision, no model catches more than the rule.
 
-### 8. What the confusion matrices reveal (provisional cut-off 0.5, diagnostic only)
-(`docs/figures/confusion_matrices_validation.png`)
-- **Tuning makes the tree models more cautious.**
-  - Random Forest: false alarms 421 → 2, missed cases 1,699 → 1,775.
-  - Gradient Boosting: false alarms 97 → 0, missed cases 1,765 → 1,778.
-- **At 0.5, tuned Gradient Boosting and Logistic Regression make exactly the rule's predictions.**
-- **The original Random Forest's extra catches came at a high price:** 79 more correct alerts for 421 false alarms,
-  about 5 unnecessary inspections per extra catch.
-- **Every model misses about 59% of maintenance cases at 0.5.** Choosing a different cut-off is a Stage 4 decision.
+## 10. Confusion matrices (provisional 0.5 cut-off, validation)
 
-### 9. Was overfitting reduced?
-(`docs/figures/overfitting_gaps.png`, `random_forest_complexity.png`)
-- **Yes.**
+Figure: [confusion_matrices_validation.png](figures/confusion_matrices_validation.png).
 
-  | Model | Train − validation gap, original → tuned |
-  |---|---|
-  | Random Forest | +0.395 → −0.006 |
-  | Gradient Boosting | +0.048 → +0.007 |
-  | Logistic Regression | −0.006 (unchanged) |
+- **Tuning makes the trees more cautious:** Random Forest false alarms 421 → 2 (missed 1,699 → 1,775); Gradient
+  Boosting 97 → 0 (missed 1,765 → 1,778).
+- At 0.5, tuned Gradient Boosting and Logistic Regression make exactly the rule's predictions (TP 1,239, FP 0,
+  FN 1,778, TN 11,983).
+- The untuned Random Forest's extra catches were expensive: 79 more correct alerts for 421 false alarms, about 5
+  unnecessary inspections per extra catch.
+- Every model misses about 59% of maintenance cases at 0.5.
 
-- **In the Random Forest search, deeper trees only help memorisation.** The in-fold training score rises from 0.62
-  (depth 5) to 0.79 (unlimited), while the held-out score stays flat at 0.60–0.61.
-- A small gap means the training, CV and validation scores agree. It is not a guarantee for the test period.
+## 11. Overfitting analysis
 
-### 10. What the error analysis reveals
-(`docs/results/validation_error_analysis.csv`, `docs/figures/error_analysis_sensor_space.png`)
-- **Every missed maintenance case of every model has temperature ≤ 90 and vibration_abs ≤ 80.** Every reading above
-  either threshold is caught.
-- **Tuned Gradient Boosting and the rule make identical errors.** Neither catches anything the other misses.
-- **Missed cases look like healthy readings.** Their median temperature is 75.0 °C and median vibration_abs 50.3,
-  while caught cases have a median temperature of 91.8 °C.
+Figures: [overfitting_gaps.png](figures/overfitting_gaps.png),
+[random_forest_complexity.png](figures/random_forest_complexity.png).
+
+| Train − validation PR-AUC gap | Original | Tuned |
+|---|---|---|
+| Random Forest | +0.395 | −0.006 |
+| HistGradientBoosting | +0.048 | +0.007 |
+| Logistic Regression | −0.006 | −0.006 |
+
+| Random Forest `max_depth` (search average) | 5 | 10 | 20 | None |
+|---|---|---|---|---|
+| Overfitting gap | 0.016 | 0.068 | 0.156 | 0.193 |
+| Held-out PR-AUC | 0.606 | 0.606 | 0.602 | 0.602 |
+
+Deeper trees only improve memorisation: the in-fold training score rises from 0.62 (depth 5) to 0.79 (unlimited)
+while the held-out score stays at 0.60–0.61. A small gap means training, CV and validation agree; it is not a
+guarantee for later periods. Chronological learning curves were not produced.
+
+## 12. False-positive and false-negative analysis
+
+Source: [results/validation_error_analysis.csv](results/validation_error_analysis.csv) ·
+[figures/error_analysis_sensor_space.png](figures/error_analysis_sensor_space.png). Validation, 0.5 cut-off.
+
+| Sensor region | Positives | Negatives | Tuned HGB and rule: TP / FP | Tuned RF: TP / FP | Untuned RF: TP / FP | Untuned HGB: TP / FP |
+|---|---|---|---|---|---|---|
+| Both high | 23 | 0 | 23 / 0 | 23 / 0 | 23 / 0 | 23 / 0 |
+| High temperature only | 879 | 0 | 879 / 0 | 879 / 0 | 879 / 0 | 879 / 0 |
+| High vibration only | 337 | 0 | 337 / 0 | 337 / 0 | 337 / 0 | 337 / 0 |
+| Normal range | 1,778 | 11,983 | 0 / 0 | 3 / 2 | 79 / 421 | 13 / 97 |
+
+- **Every missed case of every model lies in the normal range** (temperature ≤ 90 °C and vibration_abs ≤ 80 mm/s),
+  and every reading above either threshold is caught. Tuned Gradient Boosting and the rule make identical errors.
+- **Missed cases look healthy:** median temperature 75.0 °C and vibration_abs 50.3 mm/s, against 91.8 °C for caught
+  cases.
 - **22% of missed cases had an originally missing temperature**, against 14% of all readings and 4% of caught cases.
-  An imputed temperature (about 75 °C) can never exceed 90 °C, so hot readings with a missing temperature cannot be
-  detected.
-- **False alarms of the untuned models were in the normal range:**
-  - Random Forest: 421, median 75 °C. These are memorised noise rather than a sensor pattern.
-  - Gradient Boosting: 97, with higher vibration (median 64).
-  
-  Tuning removed them. The tuned Random Forest's 2 false alarms are at exactly 90.0 °C, the rule's boundary.
-- **Diagnostic only, never model inputs:** among missed cases, 79% have `machine_status = 2`, 63% a non-Normal
-  `failure_type`, 19% `predicted_remaining_life < 20` and 8% `anomaly_flag = 1`. Their label comes from conditions the
-  five sensors do not show.
+  An imputed temperature (about 75 °C) can never exceed 90 °C.
+- **False alarms of the untuned models were in the normal range:** Random Forest's 421 (median 75 °C) are memorised
+  noise; Gradient Boosting's 97 had higher vibration (median 64 mm/s). Tuning removed them; the tuned Random Forest's
+  2 false alarms sit at exactly 90.0 °C.
+- **Diagnostic only (never model inputs):** among missed cases, 79% have `machine_status = 2`, 63% a non-Normal
+  `failure_type`, 19% `predicted_remaining_life < 20` and 8% `anomaly_flag = 1`. Their label comes from conditions
+  the five sensors do not show.
 - **Errors are spread across machines:** the missed-case rate per machine ranges from 8.6% to 16.0% (SD 0.019).
 
-**Operational meaning:**
-- **False negatives** leave machines that need maintenance running. With sensors alone, about 59% of maintenance
-  cases are invisible at high precision.
-- **False positives** cost unnecessary inspections. Raising recall beyond 41% costs roughly one false alarm per
-  correct alert at recall 0.5, and more after that.
+**Operational meaning:** false negatives leave machines that need maintenance running, and about 59% of cases are
+invisible to the sensors at high precision. False positives cost unnecessary inspections; raising recall above 41%
+costs roughly one false alarm per correct alert at recall 0.5, and more after that.
 
-### 11. Limitations
-1. **One validation window, small margins.** Differences between the tuned tree models (≤ 0.003) are within the CV
-   noise.
-2. **Randomized search:** 20 of 288 (Random Forest) and 16 of 54 (Gradient Boosting) combinations. The top Random
-   Forest configurations were already tied (0.6067–0.6069).
-3. **Tuned on set D only.** The other sets reuse D's settings.
-4. **Validation is now slightly optimistic,** because it has informed several decisions (set D, tuned vs original).
-   The test split remains the independent check.
-5. **About 59% of maintenance cases have no sensor signal**, which caps any sensor-only model on this data.
-6. **Model reliance and errors are described, not their causes.** The vibration unit and sign are unconfirmed.
+## 13. Final model selection
 
-### Information for Stage 4 (validation-based recommendation, not a final decision)
-- **Candidates:**
-  - tuned Gradient Boosting or tuned Random Forest on **set D**, which are tied;
-  - Logistic Regression, as the simplest and most interpretable option.
-- **The main decision is the cut-off.** At precision 1.0 every model equals the rule (recall 0.41). Higher recall
-  requires accepting false alarms (see section 7), so the group must decide how many unnecessary inspections per
-  extra catch are acceptable.
-- **Untested idea:** adding `temperature_missing` as a feature may reduce the misses caused by imputed temperatures.
+All decisions were made on **validation** with rules fixed in advance, then frozen in `config/modelling.yaml` →
+`final_model` and pushed as commit `7b4766a` **before the final model was evaluated on the test split**.
+[notebooks/06_final_model.ipynb](../notebooks/06_final_model.ipynb) re-applies the rules and asserts they reproduce
+the frozen values.
+
+| Decision | Rule | Outcome |
+|---|---|---|
+| Model | Highest validation PR-AUC among tuned set-D models; differences < 0.005 (below the CV SD of about 0.007) count as a tie → simpler/faster model | Gradient Boosting 0.6232 vs Random Forest 0.6217 (Δ 0.0014, a tie) → **Gradient Boosting** (100 × 15-leaf trees vs 300 × depth-5 trees) |
+| Threshold | Maximise validation F1; cut-off at the midpoint of the score gap | Scores jump from 0.4963 to 0.9963 → **0.7463** |
+| Retraining | None | The threshold belongs to the model fitted on the training split |
+
+| Final model | Value |
+|---|---|
+| Algorithm | `HistGradientBoostingClassifier(learning_rate=0.05, max_iter=100, max_leaf_nodes=15, min_samples_leaf=100, class_weight="balanced", early_stopping=False, random_state=42)` |
+| Feature set | D: temperature, vibration_abs, high_temperature, high_vibration |
+| Pipeline | impute → engineer → select → model |
+| Decision threshold | **0.7463**: alert if P(maintenance) ≥ 0.7463 |
+| Training data | Training split only: 70,000 readings, 1 Jan – 18 Feb 2025 |
+
+Logistic Regression was the simplest candidate but scored lower (0.6012). Against the rule, the model offers no gain
+at high precision; its justification is the probability ranking (higher PR-AUC) that allows other operating points.
+
+## 14. Threshold trade-off (validation)
+
+Figures: [final_model_validation_scores.png](figures/final_model_validation_scores.png),
+[final_model_threshold_tradeoff.png](figures/final_model_threshold_tradeoff.png).
+
+| Rule | Threshold | Precision | Recall | False alarms | Missed |
+|---|---|---|---|---|---|
+| **Max F1 (frozen)** | **0.7463** | **1.000** | **0.411** | **0** | 1,778 |
+| Max recall, precision ≥ 0.90 | 0.4591 | 0.922 | 0.418 | 106 | 1,757 |
+| Max recall, precision ≥ 0.75 | 0.4417 | 0.752 | 0.445 | 443 | 1,674 |
+| Max recall, precision ≥ 0.50 | 0.4218 | 0.500 | 0.522 | 1,574 | 1,442 |
+
+Going below the frozen threshold costs about **4–5 false alarms per extra maintenance case caught**. F1 weighs a
+miss and a false alarm equally; if the maintenance team values them differently, a lower threshold from this table
+should be chosen **before** any new evaluation.
+
+## 15. Final test result
+
+Evaluated once, 1–11 Mar 2025, 15,000 readings, 2,928 positives
+([results/final_model_test_results.csv](results/final_model_test_results.csv) ·
+[figures/final_model_test_evaluation.png](figures/final_model_test_evaluation.png)).
+
+| Metric | Validation | **Test** |
+|---|---|---|
+| PR-AUC | 0.6232 | **0.6158** (no-skill 0.1952) |
+| ROC-AUC | 0.729 | **0.730** |
+| Precision | 1.000 | **1.000** |
+| Recall | 0.411 | **0.404** |
+| F1 | 0.582 | **0.576** |
+| TP / FP / FN / TN | 1,239 / 0 / 1,778 / 11,983 | **1,183 / 0 / 1,745 / 12,072** |
+| Alert rate | 8.26% | **7.89%** |
+
+- **The model generalises to the later period:** every change is under 0.01, within the CV fold variation.
+- **Every test alert was correct**, and 40.4% of maintenance cases were caught.
+- **The threshold rule on test gives identical alerts** (TP 1,183, FP 0, FN 1,745), the same result as its
+  feature-engineering test check.
+
+## 16. Saved model
+
+| File | Content | In Git |
+|---|---|---|
+| `saved_model/final_model.joblib` | Fitted pipeline including all preprocessing | No (git-ignored); regenerate with notebook 06 in an environment built from `requirements.txt` ([pyarrow note](technical_documentation.md#10-environment-and-reproduction)) |
+| `saved_model/model_metadata.json` | Model, parameters, feature set, threshold, required input columns, scikit-learn version, selection rules, validation and test metrics | Yes |
+
+Usage is shown in [technical_documentation.md §8.1](technical_documentation.md#81-how-the-code-is-reused).
+
+## 17. Limitations
+
+1. **About 60% of maintenance cases are not detected.** Their sensor readings look normal; their labels come from
+   derived columns (failure state, remaining-life prediction) the sensors do not reflect.
+2. **At the frozen threshold, machine learning adds nothing over the simple rule.** Its value lies in lower
+   thresholds.
+3. **Imputed temperatures (about 75 °C) can never trigger an alert.** Adding `temperature_missing` as a feature is
+   untested.
+4. **Data-driven thresholds.** 90 °C and 80 mm/s come from this dataset, not from engineering limits, and the sign
+   convention of `vibration` is unexplained. The label appears rule-generated near these values, so 100% precision
+   should not be expected on real machines.
+5. **F1 assumes equal costs** of misses and false alarms.
+6. **Validation is slightly optimistic:** it informed several decisions (feature set D, tuned vs original, model,
+   threshold). Differences between the tuned tree models are within CV noise.
+7. **Limited search and scope:** randomized search covered 20 of 288 (Random Forest) and 16 of 54 (Gradient Boosting)
+   combinations, although the top Random Forest configurations were already tied (CV PR-AUC 0.6067–0.6069); tuning
+   used set D only; there are no chronological learning curves.
+8. **Importance shows model reliance, not causation.** One-at-a-time shuffling understates correlated features and
+   creates unrealistic rows; rankings are specific to PR-AUC.
+9. **Short test period:** 10 days on the same 50 machines.
+
+## 18. Recommendations
+
+- **Use the model as a high-confidence alert, not as the only safeguard.**
+- **Agree the cost of a missed failure versus an inspection** with the maintenance team, and pick the threshold from
+  §14 accordingly, before any new evaluation.
+- **Improve the data rather than the algorithm:** fewer missing temperatures, a documented vibration sign
+  convention, and access to the signals behind the failure labels.
+- **Test `temperature_missing` as a feature** in a new experiment with a fresh evaluation period.
+- **Re-evaluate on later data** and on other machines before relying on the 100% precision.
+
+## 19. Reproduction
+
+```bash
+python -m pytest                                                   # 178 tests
+python -m src.modelling.run_training                               # initial comparison, about 40 s
+jupyter nbconvert --to notebook --execute notebooks/04_model_evaluation.ipynb        # about 5 min
+jupyter nbconvert --to notebook --execute notebooks/05_model_tuning_evaluation.ipynb # about 6–10 min
+jupyter nbconvert --to notebook --execute notebooks/06_final_model.ipynb
+```
+
+The data CSVs must be generated first ([technical_documentation.md §10](technical_documentation.md#10-environment-and-reproduction)).
+This document consolidates the earlier [model_training.md](model_training.md), [final_model.md](final_model.md) and
+the previous version of this file (Git history), which are kept for reference.
