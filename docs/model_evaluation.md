@@ -9,6 +9,8 @@ All numbers come from `docs/results/*.csv`, `saved_model/model_metadata.json` an
 Python 3.14.2, scikit-learn 1.9.1 (pinned), pandas 3.0.3, numpy 2.4.6, `random_state = 42`
 (`docs/results/model_evaluation_environment.json`, `tuning_environment.json`).
 
+The notebooks and `docs/results/` are **historical records**: do not re-run or overwrite them ([§19](#19-reproduction)).
+
 | Stage | Notebook / code | Status |
 |---|---|---|
 | Initial training | `python -m src.modelling.run_training` | ✅ Done |
@@ -406,8 +408,9 @@ Evaluated once, 1–11 Mar 2025, 15,000 readings, 2,928 positives
 
 | File | Content | In Git |
 |---|---|---|
-| `saved_model/final_model.joblib` | Fitted pipeline including all preprocessing | No (git-ignored); regenerate with notebook 06 in an environment built from `requirements.txt` ([pyarrow note](technical_documentation.md#10-environment-and-reproduction)) |
-| `saved_model/model_metadata.json` | Model, parameters, feature set, threshold, required input columns, scikit-learn version, selection rules, validation and test metrics | Yes |
+| `outputs/final_model.joblib` | Fitted pipeline including all preprocessing, created by `src/run_pipeline.py` | No (git-ignored) |
+| `outputs/run_metadata.json` | Settings, data and **validation** metrics of that run | No (git-ignored) |
+| `saved_model/model_metadata.json` | **Historical record**, never overwritten by the pipeline: model, parameters, feature set, threshold, required input columns, scikit-learn version, selection rules, validation and test metrics | Yes |
 
 Usage is shown in [technical_documentation.md §8.1](technical_documentation.md#81-how-the-code-is-reused).
 
@@ -417,8 +420,8 @@ Usage is shown in [technical_documentation.md §8.1](technical_documentation.md#
    derived columns (failure state, remaining-life prediction) the sensors do not reflect.
 2. **At the frozen threshold, machine learning adds nothing over the simple rule.** Its value lies in lower
    thresholds.
-3. **Imputed temperatures (about 75 °C) can never trigger an alert.** Adding `temperature_missing` as a feature is
-   untested.
+3. **Imputed temperatures (about 75 °C) can never trigger a temperature alert.** Adding `temperature_missing` as a feature gave only a small
+   gain, and re-checking later is unlikely to help (§17.1).
 4. **Data-driven thresholds.** 90 °C and 80 mm/s come from this dataset, not from engineering limits, and the sign
    convention of `vibration` is unexplained. The label appears rule-generated near these values, so 100% precision
    should not be expected on real machines.
@@ -432,26 +435,37 @@ Usage is shown in [technical_documentation.md §8.1](technical_documentation.md#
    creates unrealistic rows; rankings are specific to PR-AUC.
 9. **Short test period:** 10 days on the same 50 machines.
 
+### 17.1 Experiments after the final evaluation
+
+The final model, threshold and recorded results are unchanged. The test split was not scored.
+
+| Experiment | Type of result | Finding | Conclusion |
+|---|---|---|---|
+| [Extra features](feature_experiments.md) | **Measured** on validation | `temperature_missing` raised the final model's PR-AUC by 0.0027, below the 0.005 needed. The best of 16 alternatives reached 0.6300 but with the same recall at 0.7463 | Keep the final model |
+| [Re-checking missing temperatures](temperature_recheck_experiment.md) | **Estimated**; cannot be measured with this data | Recall about 0.45 if the original reading is recovered, or about 0.42 with more false alarms if a new reading is taken later (frozen model: 0.411, measured) | Prevent missing readings instead of re-checking |
+
 ## 18. Recommendations
 
 - **Use the model as a high-confidence alert, not as the only safeguard.**
 - **Agree the cost of a missed failure versus an inspection** with the maintenance team, and pick the threshold from
   §14 accordingly, before any new evaluation.
-- **Improve the data rather than the algorithm:** fewer missing temperatures, a documented vibration sign
+- **Improve the data rather than the algorithm:** fewer missing temperatures (more reliable or backup sensors), a documented vibration sign
   convention, and access to the signals behind the failure labels.
-- **Test `temperature_missing` as a feature** in a new experiment with a fresh evaluation period.
 - **Re-evaluate on later data** and on other machines before relying on the 100% precision.
 
 ## 19. Reproduction
 
 ```bash
-python -m pytest                                                   # 178 tests
-python -m src.modelling.run_training                               # initial comparison, about 40 s
-jupyter nbconvert --to notebook --execute notebooks/04_model_evaluation.ipynb        # about 5 min
-jupyter nbconvert --to notebook --execute notebooks/05_model_tuning_evaluation.ipynb # about 6–10 min
-jupyter nbconvert --to notebook --execute notebooks/06_final_model.ipynb
+./run.sh                 # or: docker compose run --rm --build pipeline
+python -m pytest         # 343 tests; run the pipeline first, see below
 ```
 
-The data CSVs must be generated first ([technical_documentation.md §10](technical_documentation.md#10-environment-and-reproduction)).
+The pipeline retrains the frozen final model and reports its **validation** metrics (PR-AUC 0.6232). It never scores
+the test split, so the test result in §15 is a record and is not reproduced. Run order and details:
+[technical_documentation.md §10](technical_documentation.md#10-environment-and-reproduction).
+
+Notebooks 04–06 and `src/modelling/run_training.py` produced the other results here. **Do not re-run them:** by default
+they overwrite recorded results; notebook 05 also repeats tuning and notebook 06 the test evaluation.
+
 This document consolidates the earlier [model_training.md](model_training.md), [final_model.md](final_model.md) and
 the previous version of this file (Git history), which are kept for reference.

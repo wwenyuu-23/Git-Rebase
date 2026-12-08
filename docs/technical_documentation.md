@@ -4,7 +4,7 @@ This document describes how the data is prepared and how the modelling code is o
 engineering, chronological splitting, leakage prevention, train-fitted imputation and the reusable Python modules.
 Model results are in [model_evaluation.md](model_evaluation.md).
 
-It consolidates the earlier documents listed in [§13](#13-source-documents), which are kept unchanged for reference.
+It consolidates the earlier documents listed in [§13](#13-source-documents), which are kept for reference.
 Every number here comes from the project's notebooks, results CSVs or `saved_model/model_metadata.json`.
 
 ---
@@ -92,7 +92,8 @@ reuse. `src/feature_engineering.py` (PR #16) produces the same labels from `spli
 2. **Final model (Stage 4):** the final model was evaluated once on test, after the model and decision threshold
    were frozen in commit `7b4766a`. The rule was reported again on test as a reference.
 
-Re-running notebooks 02 and 06 repeats these same evaluations for reproduction; they are not new model selection.
+Notebooks 02 and 06 contain these evaluations and are kept as historical records: **do not re-run them**. The training
+pipeline (`src/run_pipeline.py`) discards the test rows and never scores them.
 
 The test rows are also present when data is loaded (`prepare_datasets()` returns `X_test` / `y_test`), and the full
 dataset was seen in the EDA and in the cleaning-step imputation. The training and tuning functions never receive the
@@ -329,7 +330,15 @@ to **1.9.1**. From 1.8, `LogisticRegression(penalty=...)` is deprecated, so regu
 | Module | Main contents | Purpose |
 |---|---|---|
 | `clean_machine_readings.py` | `clean_readings()`, `run_cleaning()`, `build_report()` | Raw CSV → cleaned CSV and text report (§2). Imports no other project module, so it can be run by path |
+| `run_pipeline.py` | `run_pipeline()`, `check_frozen_settings()`, `check_paths()`, `save_outputs()` | Runs every stage from the raw CSV to the trained final model; writes to `data/` and `outputs/` (§10) |
 | `feature_engineering.py` | `engineer_features()`, `add_threshold_features()`, `add_chronological_split()`, `run_feature_engineering()` | Cleaned CSV → feature-engineered CSV (§3–4) |
+
+**Experiments (not part of the pipeline; write to `outputs/`, git-ignored):**
+
+| Module | Purpose |
+|---|---|
+| `run_experiments.py`, `modelling/experiments.py`, `modelling/temporal_features.py` | Feature and threshold experiments ([report](feature_experiments.md)); settings in `config/experiments.yaml` |
+| `recheck_experiment.py` | Temperature re-check estimate ([report](temperature_recheck_experiment.md)) |
 
 **Modelling package (`src/modelling/`):**
 
@@ -391,11 +400,15 @@ val_scores = positive_scores(pipe, data.X_val)      # None for the threshold rul
 ```python
 from src.modelling.final_model import load_final_model, predict_alerts
 
-pipeline, metadata = load_final_model()             # refuses a different scikit-learn version
+# Run the pipeline first. Refuses a different scikit-learn version.
+pipeline, metadata = load_final_model("outputs/final_model.joblib", "outputs/run_metadata.json")
 alerts = predict_alerts(pipeline, new_readings, metadata["decision_threshold"])
 # new_readings needs metadata["required_input_columns"]; temperature may be missing.
 # Returns maintenance_probability and maintenance_alert (0/1).
 ```
+
+Run this from the repository root. Without arguments, `load_final_model()` looks in `saved_model/`, where the model file is
+not committed. The first example fits models in memory and writes no files.
 
 **Rules for reuse:** fit on `data.X_train` only; use validation for comparison and threshold choice; build pipelines
 with the provided builders; change behaviour through the config or `params=`.
@@ -424,36 +437,56 @@ Python 3.14.2; the Docker image uses Python 3.11 (`python:3.11-slim`).
 
 ```bash
 pip install -r requirements.txt
-python src/clean_machine_readings.py                         # -> data/cleaned_machine_readings.csv
-python -m src.feature_engineering
-                                                             # -> data/feature_engineered_machine_readings.csv
-python -m src.modelling.run_training                         # initial models, about 40 s
-jupyter nbconvert --to notebook --execute notebooks/04_model_evaluation.ipynb        # about 5 min
-jupyter nbconvert --to notebook --execute notebooks/05_model_tuning_evaluation.ipynb # about 6–10 min
-jupyter nbconvert --to notebook --execute notebooks/06_final_model.ipynb             # saves final_model.joblib
-python -m pytest                                             # 178 tests
+./run.sh                 # 1. raw CSV -> data/*.csv -> outputs/ (same as: python -m src.run_pipeline)
+python -m pytest         # 2. tests; many need the CSVs from step 1
 ```
 
-Results are reproducible with `random_state = 42`; only fit times change between runs. Generated CSVs and
-`saved_model/final_model.joblib` are git-ignored; results tables, figures and `model_metadata.json` are committed.
+With Docker: `docker compose run --rm --build pipeline` (results in `outputs/`), or `docker compose up --build` for JupyterLab.
+
+| Pipeline output (git-ignored) | Content |
+|---|---|
+| `data/cleaned_machine_readings.csv`, `data/data_cleaning_output.txt`, `data/feature_engineered_machine_readings.csv` | Intermediate data. In the Docker pipeline these stay inside the container |
+| `outputs/final_model.joblib` | Fitted pipeline (preprocessing + model) |
+| `outputs/validation_predictions.csv` | Probability and alert for each validation reading |
+| `outputs/run_metadata.json` | Settings, data and validation metrics of the run |
+
+**Safeguards.** Before writing anything, the pipeline refuses to run if a setting of the frozen model has changed, if
+scikit-learn is not the recorded version, or if an output would overwrite the raw data, land in a protected folder
+(`docs/`, `saved_model/`, `src/`, `tests/`, `config/`, `notebooks/`) or sit directly in the project root (`README.md`, root
+notebooks). If a run fails, the previous files in `outputs/` are kept.
+
+**Historical records: do not re-run.** Notebooks 02 and 04–06 and `src/modelling/run_training.py` produced the committed
+results. By default, 04–06 and `run_training` overwrite them; notebook 05 also repeats tuning, and notebooks 02 and 06
+repeat test-set checks.
+
+Results are reproducible with `random_state = 42`; only fit times change between runs.
 
 **Saved model and pyarrow.** The project does not need pyarrow, so it is not in `requirements.txt`. When pyarrow happens
 to be installed, pandas 3 stores column labels as pyarrow strings. `GroupMedianImputer` keeps its medians as pandas
-objects with such labels, so a `final_model.joblib` saved there fails to load elsewhere with
-`No module named 'pyarrow'`. Fix: regenerate the file in an environment built only from `requirements.txt`. Checked on
-Python 3.11: the regenerated model has the same settings and exactly the recorded validation metrics. Running notebook
-06 also rewrites committed results, figures and metadata, so check `git status` afterwards.
+objects with such labels, so a model saved there would fail to load elsewhere with `No module named 'pyarrow'`.
+`src/run_pipeline.py` prevents this by using plain Python strings while it trains and saves. Checked on Python 3.11: the
+pipeline's model has the same settings and the recorded validation metrics.
 
 ## 11. Automated tests
 
-`python -m pytest` runs 178 tests: 141 from the modelling stages and 37 added by PR #16 (`test_cleaning.py`,
-`test_feature_engineering.py`). No test is permanently skipped or excluded. Tests that need the generated CSV are **skipped**, not failed, if it is missing,
-so check the summary line for skips.
+`python -m pytest` runs 343 tests: 141 from the modelling stages, 37 for cleaning and feature engineering, 109 for
+the training pipeline and 56 for the experiments. In the last full check, 339 ran and all passed, on Windows and in Docker; the 4 left out
+(in `test_tuning.py`) repeat small tuning or cross-validation runs. Tests that need `data/feature_engineered_machine_readings.csv` are **skipped**, not failed, if it is
+missing, so on a fresh clone **run the pipeline first** and check the summary line for skips. The Docker pipeline keeps
+that CSV inside its own container, so it does not prepare a local test run; to test in Docker:
+
+```bash
+docker compose run --rm --build pipeline sh -c "python -m src.run_pipeline && python -m pytest"
+```
 
 | Test file | Tests | Covers |
 |---|---|---|
 | `test_cleaning.py` | 16 | Cleaning rules, day-first timestamps, full-dataset results, file output, no overwriting of the input |
 | `test_feature_engineering.py` | 21 | Formulas and counts match the notebook, split sizes and order, invalid config or input rejected, command line |
+| `test_run_pipeline.py` | 109 | Full run on synthetic data, frozen settings, training-only fit, no test scoring, historical records and project files protected, failed runs keep earlier outputs, `run.sh` |
+| `test_experiments.py` | 16 | Candidates judged against the frozen model, adoption rule, threshold metrics, output folders never overwritten, test rows cannot affect the experiments |
+| `test_recheck_experiment.py` | 14 | Re-check calculations, documented results, wrong predictions and unsafe output folders refused |
+| `test_temporal_features.py` | 26 | Lag and rolling values, no future readings, machines never mixed, row order, missing values, boundaries |
 | `test_data.py` | 13 | Split sizes, chronological order, NaN restoration, X/y exclusions |
 | `test_group_median_imputer.py` | 17 | Training-only medians, fallbacks, no state change during `transform`, input validation |
 | `test_threshold_feature_engineer.py` | 10 | Exact formulas, strict `>` at the boundary, statelessness, refusal of NaN |
@@ -483,6 +516,9 @@ run `python -m pytest` before every push; never commit data or model binaries.
 | `feature/week7-model-evaluation`, `feature/week7-model-tuning` | PR #12, remaining tuning commits in PR #13 |
 | `feature/week7-final-model` | PR #13 (`0b70103`) |
 | `feature/data-cleaning-feature-engineering` | PR #16 (`82307cb`) |
+| Dependencies and documentation | PR #17 (`d50cb65`) |
+| `feature/training-pipeline` | PR #18 (`4a8ea12`), safeguards in PR #19 (`a6320c2`) |
+| `feature/docker-integration` | PR #20 (`9838651`) |
 
 Lesson from PRs #9–#11: always check that a PR's base is `main` before merging. The handover of 30 Nov 2026 recorded
 that PRs #8–#13 had no GitHub review on record and that a post-merge code review was still open.

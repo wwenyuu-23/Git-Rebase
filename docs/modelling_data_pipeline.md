@@ -1,5 +1,9 @@
 # Modelling Data Pipeline (Week 7 foundation)
 
+> **Historical document, kept for reference.** Do not follow its run commands: they can repeat recorded evaluations or
+> overwrite recorded results. See the [README](../README.md) for how to run the project, and
+> [technical_documentation.md](technical_documentation.md) and [model_evaluation.md](model_evaluation.md) for the current text.
+
 This document describes the leakage-safe data preparation that every Week 7 model will use. It covers data loading,
 train-fitted imputation and feature engineering only. **No model is trained here.**
 

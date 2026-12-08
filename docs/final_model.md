@@ -1,5 +1,11 @@
 # Final Model (Stage 4)
 
+> **Historical document, kept for reference.** Do not follow its run commands: they can repeat recorded evaluations or
+> overwrite recorded results. See the [README](../README.md) for how to run the project, and
+> [technical_documentation.md](technical_documentation.md) and [model_evaluation.md](model_evaluation.md) for the current text.
+> The statement below that no code touched the test split before commit `7b4766a` is inaccurate: the threshold rule
+> had already been checked on test during feature engineering.
+
 Branch: `feature/week7-final-model` · Notebook: `notebooks/06_final_model.ipynb` · Code: `src/modelling/final_model.py`
 (tests: `tests/test_final_model.py`) · Environment: Python 3.14.2, scikit-learn 1.9.1 (pinned), `random_state = 42`
 

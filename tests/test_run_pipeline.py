@@ -89,17 +89,29 @@ def project(tmp_path, config):
     return Project(tmp_path, config)
 
 
+def snapshot() -> dict[str, tuple[str, int]]:
+    """Content hash and modification time, so rewriting a file with the same content shows too."""
+    return {str(path): (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns)
+            for name in HISTORICAL_DIRS for path in (REPO_ROOT / name).rglob("*") if path.is_file()}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def records_before():
+    """Historical records as they were before the first pipeline run in this file.
+
+    Autouse, so it runs before ``finished``. Checked again after the last test.
+    """
+    before = snapshot()
+    yield before
+    assert snapshot() == before, "a test in this file changed the historical records"
+
+
 @pytest.fixture(scope="module")
 def finished(tmp_path_factory, config):
     """One successful run shared by the read-only tests."""
     project = Project(tmp_path_factory.mktemp("pipeline"), config)
     project.metadata = project.run()
     return project
-
-
-def snapshot() -> dict[str, str]:
-    return {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-            for name in HISTORICAL_DIRS for path in (REPO_ROOT / name).rglob("*") if path.is_file()}
 
 
 # --- Successful run ----------------------------------------------------------------
@@ -207,11 +219,10 @@ def test_only_validation_rows_are_scored(project, monkeypatch):
     assert scored == [list(range(N_TRAIN, N_TRAIN + N_VAL))] * 2
 
 
-def test_historical_records_are_not_changed(project):
-    before = snapshot()
-    assert any(path.endswith("model_metadata.json") for path in before)
+def test_historical_records_are_not_changed(project, records_before):
+    assert any(path.endswith("model_metadata.json") for path in records_before)
     project.run()
-    assert snapshot() == before
+    assert snapshot() == records_before
 
 
 @pytest.mark.parametrize("folder", ["saved_model", "docs/results", "src"])
@@ -226,6 +237,43 @@ def test_protected_output_folders_are_refused(project, folder, monkeypatch):
         project.run()
     assert snapshot() == before
     assert not Path(project.config["paths"]["cleaned_csv"]).exists()   # refused before any work
+
+
+def _refused_before_any_work(project, monkeypatch, match):
+    """The run must stop at the checks. If they ever break, never reach the real files."""
+    def stop(*args):
+        raise AssertionError("the pipeline started despite an unsafe output path")
+    monkeypatch.setattr(rp, "run_cleaning", stop)
+    with pytest.raises(rp.PipelineError, match=match) as caught:
+        project.run()
+    assert isinstance(caught.value.__cause__, ConfigError)
+
+
+@pytest.mark.parametrize("key", ["cleaned_csv", "feature_engineered_csv"])
+@pytest.mark.parametrize("target", ["README.md", "eda.ipynb", "02_feature_engineering.ipynb", "Dockerfile",
+                                    "data/../README.md", "new.csv"])
+def test_data_files_cannot_be_written_in_the_project_root(project, monkeypatch, key, target):
+    project.config["paths"][key] = target                              # relative to the repository root
+    project.write()
+    _refused_before_any_work(project, monkeypatch, "project root")
+
+
+@pytest.mark.parametrize("key", ["cleaned_csv", "feature_engineered_csv"])
+def test_data_files_must_be_csv(project, monkeypatch, key):
+    project.config["paths"][key] = str(project.folder / "report.md")
+    project.write()
+    _refused_before_any_work(project, monkeypatch, f"paths.{key} must be a .csv file")
+
+
+def test_project_root_is_refused_as_output_folder(project, monkeypatch):
+    project.out = REPO_ROOT
+    _refused_before_any_work(project, monkeypatch, "project root")
+
+
+def test_default_and_new_output_folders_are_accepted(config):
+    assert rp.DEFAULT_OUTPUT_DIR == REPO_ROOT / "outputs"
+    for folder in ("outputs", "my_run"):                               # my_run: the example in run.sh
+        rp.check_paths(config, REPO_ROOT / folder)
 
 
 @pytest.mark.parametrize("key", ["cleaned_csv", "feature_engineered_csv"])

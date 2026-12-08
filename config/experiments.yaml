@@ -1,0 +1,33 @@
+# Threshold and feature experiments (src/run_experiments.py).
+#
+# Nothing here changes the frozen final model in modelling.yaml. Every experiment
+# fits on the training split and is judged on chronological training folds and the
+# validation split; the test split is discarded on loading.
+
+output_dir: outputs/experiments       # the time is added, so each run gets a new folder
+
+# A candidate is worth considering only if it passes BOTH (set before any result was seen).
+adoption_rule:
+  min_validation_gain: 0.005          # PR-AUC; same size as final_model.selection_tie_margin
+  min_folds_improved: 4               # of the 5 TimeSeriesSplit folds
+
+thresholds: [0.30, 0.40, 0.42, 0.43, 0.44, 0.45, 0.46, 0.48, 0.50, 0.60, 0.7463, 0.90, 0.99]
+# Assumed cost of a missed case, as a multiple of the cost of a false alarm.
+miss_costs: [1, 2, 3, 5, 10]
+
+bootstrap_repeats: 500                # paired resamples of validation rows
+
+# Extra columns added to feature set D, one group at a time.
+feature_groups:
+  missing: [temperature_missing]
+  rolling: [temperature_mean_5, temperature_mean_10, temperature_max_5, temperature_std_5,
+            vibration_abs_mean_5, vibration_abs_mean_10, vibration_abs_max_5, vibration_abs_std_5]
+  lag: [temperature_lag_1, temperature_lag_2, vibration_abs_lag_1, vibration_abs_lag_2]
+  change: [temperature_change, vibration_abs_change, temperature_trend, vibration_abs_trend]
+  interaction: [temperature_x_vibration, closest_to_limit]
+
+# Recorded tuned settings (docs/results/tuning_environment.json); the final model's
+# settings are read from modelling.yaml.
+tuned_params:
+  logistic_regression: {C: 10.0}
+  random_forest: {n_estimators: 300, max_depth: 5, min_samples_leaf: 20, min_samples_split: 10, max_features: 1.0}

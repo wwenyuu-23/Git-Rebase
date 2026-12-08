@@ -21,8 +21,7 @@ def fe_csv_path(config):
     path = config["paths"]["feature_engineered_csv"]
     if not path.is_file():
         pytest.skip(
-            f"{path.name} not found - run src/clean_machine_readings.py and "
-            "02_feature_engineering.ipynb first."
+            f"{path.name} not found - run `python -m src.run_pipeline` first."
         )
     return path
 
