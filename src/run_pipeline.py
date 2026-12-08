@@ -206,6 +206,12 @@ def check_paths(config: dict[str, Any], output_dir: Path) -> None:
         raise ConfigError("The raw data and every pipeline output must be different files.")
     for path in written:
         _check_not_protected(path, "Pipeline output")
+        # README.md, the notebooks and the Docker files are directly in the root.
+        if path.parent == REPO_ROOT.resolve():
+            raise ConfigError(f"Pipeline output must not be directly in the project root: {path}")
+    for key in ("cleaned_csv", "feature_engineered_csv"):
+        if paths[key].suffix.lower() != ".csv":
+            raise ConfigError(f"paths.{key} must be a .csv file: {paths[key]}")
 
 
 def _cleaning_report_path(config: dict[str, Any]) -> Path:
