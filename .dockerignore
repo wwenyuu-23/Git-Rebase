@@ -1,7 +1,23 @@
+# Version control, editors and local environments
 .git
+.claude
+.vscode
 .venv
 venv
+.env
 __MACOSX
-__pycache__
-.ipynb_checkpoints
-*.pyc
+**/.DS_Store
+**/Thumbs.db
+
+# Caches
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ipynb_checkpoints
+
+# Generated files: the container makes its own from the raw dataset
+outputs
+data/*
+!data/proj_machine_readings.csv
+saved_model/*.joblib
+saved_model/*.pkl

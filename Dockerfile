@@ -1,16 +1,27 @@
-# Development environment for the EGT309 machine maintenance project.
-# Runs JupyterLab with all project dependencies installed.
+# EGT309 machine maintenance project: runs the training pipeline by default.
+#
+#   docker build -t egt309 .
+#   docker run --rm -v "${PWD}/outputs:/app/outputs" egt309
+#
+# docker-compose.yml also uses this image for the JupyterLab development environment.
 FROM python:3.11-slim
+
+# Show progress messages immediately; do not write .pyc files
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
 
 WORKDIR /app
 
 # Install dependencies first so Docker can cache this layer
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt jupyterlab
+RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the project in (docker-compose mounts the live folder over this)
+# Copy the project, including the raw dataset (see .dockerignore for what is left out)
 COPY . .
 
-EXPOSE 8888
+# The container runs as root by default (no USER is set), on purpose: on Linux, Docker
+# creates a missing ./outputs folder as root, so a fixed non-root user could not write to it.
+# Opening up these two folders lets "docker run --user <uid>:<gid>" work as well.
+RUN mkdir -p outputs && chmod a+rwx data outputs
 
-CMD ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--allow-root", "--ServerApp.token="]
+CMD ["python", "-m", "src.run_pipeline"]
