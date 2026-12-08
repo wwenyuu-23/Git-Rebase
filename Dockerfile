@@ -19,7 +19,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy the project, including the raw dataset (see .dockerignore for what is left out)
 COPY . .
 
-# Let the container also run as a non-root user (docker run --user ...)
+# The container runs as root by default (no USER is set), on purpose: on Linux, Docker
+# creates a missing ./outputs folder as root, so a fixed non-root user could not write to it.
+# Opening up these two folders lets "docker run --user <uid>:<gid>" work as well.
 RUN mkdir -p outputs && chmod a+rwx data outputs
 
 CMD ["python", "-m", "src.run_pipeline"]
