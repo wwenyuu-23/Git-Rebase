@@ -68,11 +68,55 @@ OUTPUT_FILES = (MODEL_FILE, PREDICTIONS_FILE, METADATA_FILE)
 # Historical records and source files: the pipeline must never write here.
 PROTECTED_DIRS = ("docs", "saved_model", "src", "tests", "config", "notebooks", ".git")
 
-# Settings recorded with the historical evaluation that this run must reproduce.
-FROZEN_KEYS = ("model", "feature_set", "params", "decision_threshold")
-# Config sections that also shape the model; a custom config may not change them.
-FROZEN_SECTIONS = ("columns", "splits", "split_boundaries", "thresholds", "feature_sets",
-                   "evaluation", "random_state", "models", "final_model")
+# Marks an absent setting. Not None: `class_weight: null` is a real value that changes the model.
+NOT_SET = "<not set>"
+
+# Committed record of the evaluated final model (read only).
+RECORD_PATH = REPO_ROOT / "saved_model" / "model_metadata.json"
+
+# Approved settings of the final model, by position in the config. They repeat
+# config/modelling.yaml on purpose: editing that file must not change the model
+# without this list being changed, and reviewed, as well.
+FROZEN_SETTINGS: dict[str, Any] = {
+    "final_model.model": "hist_gradient_boosting",
+    "final_model.feature_set": "D",
+    "final_model.params": {
+        "learning_rate": 0.05, "max_iter": 100, "max_leaf_nodes": 15, "min_samples_leaf": 100,
+    },
+    "final_model.decision_threshold": 0.7463,
+    "final_model.artifacts": {
+        "model": "saved_model/final_model.joblib", "metadata": "saved_model/model_metadata.json",
+    },
+    # Base settings; final_model.params above takes priority over these.
+    "models.hist_gradient_boosting": {
+        "scale": False,
+        "params": {
+            "learning_rate": 0.1, "max_iter": 100, "max_leaf_nodes": 31, "min_samples_leaf": 20,
+            "l2_regularization": 0.0, "class_weight": "balanced", "early_stopping": False,
+        },
+    },
+    "evaluation.candidate_feature_sets.D": [
+        "temperature", "vibration_abs", "high_temperature", "high_vibration",
+    ],
+    "thresholds": {"temperature": 90.0, "vibration": 80.0},
+    "split_boundaries": {"train_end": 0.70, "validation_end": 0.85},
+    "splits": {"train": "train", "validation": "validation", "test": "test"},
+    "columns": {
+        "target": "maintenance_required",
+        "timestamp": "timestamp",
+        "split": "data_split",
+        "group": "machine_id",
+        "imputed": "temperature",
+        "missing_indicator": "temperature_missing",
+        "model_inputs": ["machine_id", "temperature", "vibration", "vibration_abs", "humidity",
+                         "pressure", "energy_consumption", "temperature_missing"],
+        "leakage": ["machine_status", "anomaly_flag", "predicted_remaining_life", "failure_type",
+                    "downtime_risk"],
+        "engineered": ["high_temperature", "temperature_excess", "high_vibration",
+                       "vibration_excess", "combined_sensor_risk"],
+    },
+    "random_state": 42,
+}
 
 
 class PipelineError(RuntimeError):
@@ -97,38 +141,39 @@ def _differences(current: Any, frozen: Any, name: str) -> list[str]:
     """Describe every value in ``current`` that differs from ``frozen``."""
     if isinstance(current, dict) and isinstance(frozen, dict):
         return [line for key in {**frozen, **current}
-                for line in _differences(current.get(key), frozen.get(key), f"{name}.{key}")]
+                for line in _differences(current.get(key, NOT_SET), frozen.get(key, NOT_SET), f"{name}.{key}")]
     return [] if current == frozen else [f"{name}: {current!r} (frozen: {frozen!r})"]
 
 
+def _config_value(config: dict[str, Any], dotted_key: str) -> Any:
+    """Look up e.g. ``final_model.params``; NOT_SET if any part is missing."""
+    value: Any = config
+    for key in dotted_key.split("."):
+        value = value.get(key, NOT_SET) if isinstance(value, dict) else NOT_SET
+    return value
+
+
+def _refuse(changed: list[str]) -> None:
+    if changed:
+        raise ConfigError("Config differs from the frozen model - " + "; ".join(changed))
+
+
 def check_frozen_settings(config: dict[str, Any]) -> dict[str, Any]:
-    """Return the final model settings; refuse any that differ from the evaluated model.
+    """Return the final model settings; refuse any that differ from the approved model."""
+    _refuse([line for key, frozen in FROZEN_SETTINGS.items()
+             for line in _differences(_config_value(config, key), frozen, key)])
+    settings = final_settings(config)
 
-    Two references are used: the project's own config (a custom config may only
-    change paths and unrelated sections) and the committed record of the final model.
-    """
-    reference = load_config()
-    changed = [line for section in FROZEN_SECTIONS
-               for line in _differences(config.get(section), reference.get(section), section)]
-    if changed:
-        raise ConfigError("Config differs from the frozen model - " + "; ".join(changed))
+    # The approved settings must also agree with the record of the evaluated model.
+    if not RECORD_PATH.is_file():
+        raise ConfigError(f"Record of the frozen final model not found: {RECORD_PATH}")
+    record = json.loads(RECORD_PATH.read_text(encoding="utf-8"))
+    current = {**{key: settings[key] for key in ("model", "feature_set", "params", "decision_threshold")},
+               "model_columns": settings["columns"],
+               "random_state": config["random_state"]}
+    _refuse([line for key, value in current.items()
+             for line in _differences(value, record.get(key, NOT_SET), key)])
 
-    try:
-        settings = final_settings(config)
-        record_path = REPO_ROOT / settings["artifacts"]["metadata"]
-        current = {**{key: settings[key] for key in FROZEN_KEYS},
-                   "model_columns": settings["columns"],
-                   "random_state": config["random_state"]}
-    except (KeyError, TypeError, AttributeError) as error:
-        raise ConfigError(f"final_model settings are incomplete or malformed: {error!r}") from error
-
-    if not record_path.is_file():
-        raise ConfigError(f"Record of the frozen final model not found: {record_path}")
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    changed = [line for key, value in current.items()
-               for line in _differences(value, record.get(key), key)]
-    if changed:
-        raise ConfigError("Config differs from the frozen model - " + "; ".join(changed))
     if sklearn.__version__ != record["scikit_learn_version"]:
         raise ConfigError(
             f"scikit-learn {sklearn.__version__} is installed but the frozen model needs "

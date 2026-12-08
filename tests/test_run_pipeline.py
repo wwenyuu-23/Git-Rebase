@@ -19,6 +19,7 @@ import yaml
 from sklearn.pipeline import Pipeline
 
 from src import run_pipeline as rp
+from src.modelling import config as config_module
 from src.modelling.config import REPO_ROOT, ConfigError, load_config
 from src.modelling.data import DataValidationError
 from src.modelling.final_model import load_final_model
@@ -236,39 +237,125 @@ def test_raw_data_cannot_be_overwritten(project, key):
     assert project.raw_csv.read_bytes() == before
 
 
-@pytest.mark.parametrize(("key", "value"), [
-    ("model", "random_forest"),
-    ("feature_set", "B"),
-    ("decision_threshold", 0.5),
-    ("params", {"learning_rate": 0.1}),
-])
-def test_changed_frozen_settings_are_refused(project, key, value):
-    project.config["final_model"][key] = value
-    project.write()
-    project.fails(ConfigError, f"differs from the frozen model.*{key}")
+MISSING = object()
+BASE = "models.hist_gradient_boosting"
 
-
-@pytest.mark.parametrize(("path", "value"), [
-    ("models.hist_gradient_boosting.params.class_weight", None),
-    ("models.hist_gradient_boosting.params.l2_regularization", 50.0),
-    ("thresholds.temperature", 70.0),
-    ("split_boundaries.train_end", 0.8),
+PROTECTED_SETTINGS = [
+    # Model selection and hyperparameters
+    ("final_model.model", "random_forest"),
+    ("final_model.feature_set", "B"),
+    ("final_model.params.learning_rate", 0.1),
+    ("final_model.params.max_iter", 200),
+    ("final_model.params.max_leaf_nodes", 31),
+    ("final_model.params.min_samples_leaf", 20),
+    ("final_model.params.max_depth", 3),                               # an added parameter
+    ("final_model.params", MISSING),
+    ("final_model.artifacts", MISSING),
+    ("final_model", "not a mapping"),
+    (f"{BASE}.scale", True),
+    (f"{BASE}.params.learning_rate", 0.2),
+    (f"{BASE}.params.max_iter", 50),
+    (f"{BASE}.params.max_leaf_nodes", 7),
+    (f"{BASE}.params.min_samples_leaf", 5),
+    (f"{BASE}.params.l2_regularization", 50.0),
+    (f"{BASE}.params.early_stopping", True),
+    (f"{BASE}.params.max_bins", 10),                                   # an added parameter
+    (BASE, MISSING),
     ("evaluation.candidate_feature_sets.D", ["temperature"]),
     ("random_state", 1),
+    # Class weights
+    (f"{BASE}.params.class_weight", None),
+    (f"{BASE}.params.class_weight", {0: 1, 1: 5}),
+    (f"{BASE}.params.class_weight", MISSING),
+    ("final_model.params.class_weight", None),                         # override of the base setting
+    # Sensor thresholds
+    ("thresholds.temperature", 89.0),
+    ("thresholds.vibration", 79.0),
+    # Data split boundaries
+    ("split_boundaries.train_end", 0.8),
+    ("split_boundaries.validation_end", 0.9),
+    ("split_boundaries", MISSING),
+    ("splits", {"train": "train", "validation": "test", "test": "validation"}),
+    ("columns.split", "other_split"),
+    # Final prediction threshold
+    ("final_model.decision_threshold", 0.5),
+    ("final_model.decision_threshold", 0.7464),
+    ("final_model.decision_threshold", "0.7463"),
+    ("final_model.decision_threshold", MISSING),
+    # Location of the historical record
     ("final_model.artifacts.metadata", "other.json"),
-])
-def test_changed_model_sections_are_refused(project, path, value):
+]
+
+
+def change(config: dict, path: str, value) -> None:
     *parents, key = path.split(".")
-    section = project.config
     for parent in parents:
-        section = section[parent]
-    section[key] = value
+        config = config[parent]
+    if value is MISSING:
+        del config[key]
+    else:
+        config[key] = value
+
+
+@pytest.mark.parametrize(("path", "value"), PROTECTED_SETTINGS)
+def test_changed_protected_setting_stops_the_pipeline(project, monkeypatch, path, value):
+    """Even when config/modelling.yaml itself is edited (the changed file is the default here)."""
+    monkeypatch.setattr(rp, "DEFAULT_CONFIG_PATH", project.config_path)
+    monkeypatch.setattr(config_module, "DEFAULT_CONFIG_PATH", project.config_path)
+    change(project.config, path, value)
     project.write()
-    project.fails(ConfigError, f"differs from the frozen model.*{path}")
+
+    with pytest.raises(rp.PipelineError) as caught:
+        rp.run_pipeline(output_dir=project.out)
+    assert isinstance(caught.value.__cause__, ConfigError)
+    message = str(caught.value)
+    assert "Check configuration" in message and "differs from the frozen model" in message
+    assert path in message and "frozen: " in message                   # names setting and approved value
+    assert not project.out.exists()                                    # stopped before any work
+    assert not Path(project.config["paths"]["cleaned_csv"]).exists()
+
+
+def test_every_changed_setting_is_listed(project):
+    change(project.config, "thresholds.temperature", 70.0)
+    change(project.config, "final_model.decision_threshold", 0.5)
+    project.write()
+    project.fails(ConfigError, "final_model.decision_threshold: 0.5 .*thresholds.temperature: 70.0")
+
+
+def test_changed_setting_gives_a_clear_command_line_error(project, capsys):
+    change(project.config, "final_model.decision_threshold", 0.5)
+    project.write()
+    assert rp.main(["--config", str(project.config_path), "--output-dir", str(project.out)]) == 1
+    error = capsys.readouterr().err
+    assert "final_model.decision_threshold: 0.5 (frozen: 0.7463)" in error and "Traceback" not in error
+
+
+@pytest.mark.parametrize("key", ["model", "params", "decision_threshold", "model_columns", "random_state"])
+def test_approved_settings_must_match_the_historical_record(project, monkeypatch, tmp_path, key):
+    """Editing the approved list in the code is caught too, unless the record agrees."""
+    record = json.loads(rp.RECORD_PATH.read_text(encoding="utf-8"))
+    record[key] = "something else"
+    other = tmp_path / "record.json"
+    other.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(rp, "RECORD_PATH", other)
+    project.fails(ConfigError, f"differs from the frozen model - {key}")
+
+
+def test_missing_historical_record(project, monkeypatch, tmp_path):
+    monkeypatch.setattr(rp, "RECORD_PATH", tmp_path / "none.json")
+    project.fails(ConfigError, "Record of the frozen final model not found")
+
+
+def test_unprotected_settings_may_change(project):
+    """Sections that do not shape the final model do not block a run."""
+    project.config["importance"]["n_repeats"] = 5
+    project.config["models"]["random_forest"]["params"]["n_estimators"] = 10
+    project.write()
+    project.run()
 
 
 def test_project_config_keeps_the_evaluated_settings(config):
-    """Written out again here, because the project config is the pipeline's reference."""
+    """Written out again here, independently of the list in the pipeline."""
     assert config["models"]["hist_gradient_boosting"] == {"scale": False, "params": {
         "learning_rate": 0.1, "max_iter": 100, "max_leaf_nodes": 31, "min_samples_leaf": 20,
         "l2_regularization": 0.0, "class_weight": "balanced", "early_stopping": False}}
@@ -306,16 +393,6 @@ def test_missing_config_section(project, section):
     del project.config[section]
     project.write()
     project.fails(ConfigError, section)
-
-
-@pytest.mark.parametrize("key", ["params", "artifacts"])
-def test_malformed_final_model_section(config, monkeypatch, key):
-    """The project config itself is broken, so there is no good reference to compare with."""
-    broken = copy.deepcopy(config)
-    del broken["final_model"][key]
-    monkeypatch.setattr(rp, "load_config", lambda: broken)
-    with pytest.raises(ConfigError, match=f"malformed.*{key}"):
-        rp.check_frozen_settings(broken)
 
 
 @pytest.mark.parametrize("key", ["raw_csv", "cleaned_csv"])
