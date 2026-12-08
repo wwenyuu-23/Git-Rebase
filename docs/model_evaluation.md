@@ -9,6 +9,8 @@ All numbers come from `docs/results/*.csv`, `saved_model/model_metadata.json` an
 Python 3.14.2, scikit-learn 1.9.1 (pinned), pandas 3.0.3, numpy 2.4.6, `random_state = 42`
 (`docs/results/model_evaluation_environment.json`, `tuning_environment.json`).
 
+The notebooks and `docs/results/` are **historical records**: do not re-run or overwrite them ([§19](#19-reproduction)).
+
 | Stage | Notebook / code | Status |
 |---|---|---|
 | Initial training | `python -m src.modelling.run_training` | ✅ Done |
@@ -406,8 +408,9 @@ Evaluated once, 1–11 Mar 2025, 15,000 readings, 2,928 positives
 
 | File | Content | In Git |
 |---|---|---|
-| `saved_model/final_model.joblib` | Fitted pipeline including all preprocessing | No (git-ignored); regenerate with notebook 06 in an environment built from `requirements.txt` ([pyarrow note](technical_documentation.md#10-environment-and-reproduction)) |
-| `saved_model/model_metadata.json` | Model, parameters, feature set, threshold, required input columns, scikit-learn version, selection rules, validation and test metrics | Yes |
+| `outputs/final_model.joblib` | Fitted pipeline including all preprocessing, created by `src/run_pipeline.py` | No (git-ignored) |
+| `outputs/run_metadata.json` | Settings, data and **validation** metrics of that run | No (git-ignored) |
+| `saved_model/model_metadata.json` | **Historical record**, never overwritten by the pipeline: model, parameters, feature set, threshold, required input columns, scikit-learn version, selection rules, validation and test metrics | Yes |
 
 Usage is shown in [technical_documentation.md §8.1](technical_documentation.md#81-how-the-code-is-reused).
 
@@ -445,13 +448,16 @@ Usage is shown in [technical_documentation.md §8.1](technical_documentation.md#
 ## 19. Reproduction
 
 ```bash
-python -m pytest                                                   # 178 tests
-python -m src.modelling.run_training                               # initial comparison, about 40 s
-jupyter nbconvert --to notebook --execute notebooks/04_model_evaluation.ipynb        # about 5 min
-jupyter nbconvert --to notebook --execute notebooks/05_model_tuning_evaluation.ipynb # about 6–10 min
-jupyter nbconvert --to notebook --execute notebooks/06_final_model.ipynb
+./run.sh                 # or: docker compose run --rm --build pipeline
+python -m pytest         # 287 tests; run the pipeline first, see below
 ```
 
-The data CSVs must be generated first ([technical_documentation.md §10](technical_documentation.md#10-environment-and-reproduction)).
+The pipeline retrains the frozen final model and reports its **validation** metrics (PR-AUC 0.6232). It never scores
+the test split, so the test result in §15 is a record and is not reproduced. Run order and details:
+[technical_documentation.md §10](technical_documentation.md#10-environment-and-reproduction).
+
+Notebooks 04–06 and `src/modelling/run_training.py` produced the other results here. **Do not re-run them:** by default
+they overwrite recorded results; notebook 05 also repeats tuning and notebook 06 the test evaluation.
+
 This document consolidates the earlier [model_training.md](model_training.md), [final_model.md](final_model.md) and
 the previous version of this file (Git history), which are kept for reference.

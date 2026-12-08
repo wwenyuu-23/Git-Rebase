@@ -1,5 +1,9 @@
 # Week 7 Branch Handover
 
+> **Historical document, kept for reference.** Do not follow its run commands: they can repeat recorded evaluations or
+> overwrite recorded results. See the [README](../README.md) for how to run the project, and
+> [technical_documentation.md](technical_documentation.md) and [model_evaluation.md](model_evaluation.md) for the current text.
+
 **Status as of 30 Nov 2026.** ✅ = implemented, tested and merged into `main`. 🔲 = planned, **does not exist yet**.
 
 > **Update (30 Nov 2026, after PRs #12 and #13):** Stages 2–4 are merged into `main` (`0b70103`).

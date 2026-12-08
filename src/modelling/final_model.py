@@ -8,7 +8,8 @@ so new raw sensor readings can be passed in directly.
 Usage::
 
     from src.modelling.final_model import load_final_model, predict_alerts
-    pipeline, metadata = load_final_model()
+    # Files written by ``python -m src.run_pipeline``
+    pipeline, metadata = load_final_model("outputs/final_model.joblib", "outputs/run_metadata.json")
     alerts = predict_alerts(pipeline, new_readings, metadata["decision_threshold"])
 """
 

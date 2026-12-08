@@ -49,8 +49,7 @@ def load_feature_engineered_data(config: dict[str, Any]) -> pd.DataFrame:
     if not path.is_file():
         raise FileNotFoundError(
             f"Feature-engineered data not found: {path}\n"
-            "Run `python src/clean_machine_readings.py`, then execute "
-            "02_feature_engineering.ipynb to regenerate it."
+            "Run `python -m src.run_pipeline` to generate it."
         )
 
     columns = config["columns"]
