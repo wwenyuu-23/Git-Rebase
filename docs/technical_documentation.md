@@ -333,6 +333,13 @@ to **1.9.1**. From 1.8, `LogisticRegression(penalty=...)` is deprecated, so regu
 | `run_pipeline.py` | `run_pipeline()`, `check_frozen_settings()`, `check_paths()`, `save_outputs()` | Runs every stage from the raw CSV to the trained final model; writes to `data/` and `outputs/` (§10) |
 | `feature_engineering.py` | `engineer_features()`, `add_threshold_features()`, `add_chronological_split()`, `run_feature_engineering()` | Cleaned CSV → feature-engineered CSV (§3–4) |
 
+**Experiments (not part of the pipeline; write to `outputs/`, git-ignored):**
+
+| Module | Purpose |
+|---|---|
+| `run_experiments.py`, `modelling/experiments.py`, `modelling/temporal_features.py` | Feature and threshold experiments ([report](feature_experiments.md)); settings in `config/experiments.yaml` |
+| `recheck_experiment.py` | Temperature re-check estimate ([report](temperature_recheck_experiment.md)) |
+
 **Modelling package (`src/modelling/`):**
 
 | Module | Main contents | Purpose |
@@ -462,8 +469,9 @@ pipeline's model has the same settings and the recorded validation metrics.
 
 ## 11. Automated tests
 
-`python -m pytest` runs 287 tests: 141 from the modelling stages, 37 for cleaning and feature engineering, and 109 for
-the training pipeline. Tests that need `data/feature_engineered_machine_readings.csv` are **skipped**, not failed, if it is
+`python -m pytest` runs 343 tests: 141 from the modelling stages, 37 for cleaning and feature engineering, 109 for
+the training pipeline and 56 for the experiments. In the last full check, 339 ran and all passed, on Windows and in Docker; the 4 left out
+(in `test_tuning.py`) repeat small tuning or cross-validation runs. Tests that need `data/feature_engineered_machine_readings.csv` are **skipped**, not failed, if it is
 missing, so on a fresh clone **run the pipeline first** and check the summary line for skips. The Docker pipeline keeps
 that CSV inside its own container, so it does not prepare a local test run; to test in Docker:
 
@@ -476,6 +484,9 @@ docker compose run --rm --build pipeline sh -c "python -m src.run_pipeline && py
 | `test_cleaning.py` | 16 | Cleaning rules, day-first timestamps, full-dataset results, file output, no overwriting of the input |
 | `test_feature_engineering.py` | 21 | Formulas and counts match the notebook, split sizes and order, invalid config or input rejected, command line |
 | `test_run_pipeline.py` | 109 | Full run on synthetic data, frozen settings, training-only fit, no test scoring, historical records and project files protected, failed runs keep earlier outputs, `run.sh` |
+| `test_experiments.py` | 16 | Candidates judged against the frozen model, adoption rule, threshold metrics, output folders never overwritten, test rows cannot affect the experiments |
+| `test_recheck_experiment.py` | 14 | Re-check calculations, documented results, wrong predictions and unsafe output folders refused |
+| `test_temporal_features.py` | 26 | Lag and rolling values, no future readings, machines never mixed, row order, missing values, boundaries |
 | `test_data.py` | 13 | Split sizes, chronological order, NaN restoration, X/y exclusions |
 | `test_group_median_imputer.py` | 17 | Training-only medians, fallbacks, no state change during `transform`, input validation |
 | `test_threshold_feature_engineer.py` | 10 | Exact formulas, strict `>` at the boundary, statelessness, refusal of NaN |

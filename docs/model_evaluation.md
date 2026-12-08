@@ -420,8 +420,8 @@ Usage is shown in [technical_documentation.md §8.1](technical_documentation.md#
    derived columns (failure state, remaining-life prediction) the sensors do not reflect.
 2. **At the frozen threshold, machine learning adds nothing over the simple rule.** Its value lies in lower
    thresholds.
-3. **Imputed temperatures (about 75 °C) can never trigger an alert.** Adding `temperature_missing` as a feature is
-   untested.
+3. **Imputed temperatures (about 75 °C) can never trigger a temperature alert.** Adding `temperature_missing` as a feature gave only a small
+   gain, and re-checking later is unlikely to help (§17.1).
 4. **Data-driven thresholds.** 90 °C and 80 mm/s come from this dataset, not from engineering limits, and the sign
    convention of `vibration` is unexplained. The label appears rule-generated near these values, so 100% precision
    should not be expected on real machines.
@@ -435,21 +435,29 @@ Usage is shown in [technical_documentation.md §8.1](technical_documentation.md#
    creates unrealistic rows; rankings are specific to PR-AUC.
 9. **Short test period:** 10 days on the same 50 machines.
 
+### 17.1 Experiments after the final evaluation
+
+The final model, threshold and recorded results are unchanged. The test split was not scored.
+
+| Experiment | Type of result | Finding | Conclusion |
+|---|---|---|---|
+| [Extra features](feature_experiments.md) | **Measured** on validation | `temperature_missing` raised the final model's PR-AUC by 0.0027, below the 0.005 needed. The best of 16 alternatives reached 0.6300 but with the same recall at 0.7463 | Keep the final model |
+| [Re-checking missing temperatures](temperature_recheck_experiment.md) | **Estimated**; cannot be measured with this data | Recall about 0.45 if the original reading is recovered, or about 0.42 with more false alarms if a new reading is taken later (frozen model: 0.411, measured) | Prevent missing readings instead of re-checking |
+
 ## 18. Recommendations
 
 - **Use the model as a high-confidence alert, not as the only safeguard.**
 - **Agree the cost of a missed failure versus an inspection** with the maintenance team, and pick the threshold from
   §14 accordingly, before any new evaluation.
-- **Improve the data rather than the algorithm:** fewer missing temperatures, a documented vibration sign
+- **Improve the data rather than the algorithm:** fewer missing temperatures (more reliable or backup sensors), a documented vibration sign
   convention, and access to the signals behind the failure labels.
-- **Test `temperature_missing` as a feature** in a new experiment with a fresh evaluation period.
 - **Re-evaluate on later data** and on other machines before relying on the 100% precision.
 
 ## 19. Reproduction
 
 ```bash
 ./run.sh                 # or: docker compose run --rm --build pipeline
-python -m pytest         # 287 tests; run the pipeline first, see below
+python -m pytest         # 343 tests; run the pipeline first, see below
 ```
 
 The pipeline retrains the frozen final model and reports its **validation** metrics (PR-AUC 0.6232). It never scores

@@ -8,14 +8,24 @@ maintenance cases (recall 0.404). See [Results](#results).
 
 ## Group
 
-**Group name:** _to be added_
+**Group name:** Git Rebase
 
-| Member | GitHub | `.py` files written |
+| Member | GitHub | `.py` files committed (from Git history) |
 |---|---|---|
 | Kwek Na Yi | kwek-na-yi | `src/clean_machine_readings.py`, `src/feature_engineering.py`, and in `src/modelling/`: `config.py`, `data.py`, `transformers.py`, `pipeline.py`, `baselines.py`, `models.py`, `metrics.py`, `training.py`, `run_training.py`, `plots.py` |
-| Wenyu _(full name to be added)_ | wwenyuu-23 | `src/run_pipeline.py`, and in `src/modelling/`: `importance.py`, `evaluation.py`, `tuning.py`, `diagnostics.py`, `final_model.py`. Also the timestamp fix in `src/clean_machine_readings.py` |
+| Chew Wen Yu | wwenyuu-23 | `src/run_pipeline.py`, and in `src/modelling/`: `importance.py`, `evaluation.py`, `tuning.py`, `diagnostics.py`, `final_model.py`. Also the timestamp fix in `src/clean_machine_readings.py` |
 
-Each member also wrote the tests for their own modules.
+**AI assistance:** we used Claude (Anthropic) in this project. Committing a file does not mean that its author wrote it without AI. At Kwek Na
+Yi's request, Claude:
+
+- wrote `src/feature_engineering.py` and its tests;
+- wrote the experiment code (`src/run_experiments.py`, `src/recheck_experiment.py`, `src/modelling/experiments.py` and
+  `src/modelling/temporal_features.py`), its tests and both experiment reports;
+- refactored `src/clean_machine_readings.py` and wrote its tests;
+- added safeguards and tests for `src/run_pipeline.py`;
+- drafted much of this README and edited the other documentation.
+
+Any other AI use is stated in each member's GenAI declaration.
 
 ## How to run
 
@@ -68,8 +78,9 @@ Run the pipeline **without Docker first**: many tests need `data/feature_enginee
 python -m pytest         # 2. run the tests
 ```
 
-There are **287 tests**. Without the generated data, many are skipped rather than failed, so check the summary line. To do both
-steps in Docker:
+There are **343 tests**. In our last full check, 339 ran and all passed, on Windows and in Docker; we left out 4 that repeat small tuning or
+cross-validation runs. Without the generated data, many tests are skipped rather than failed, so check the summary line. To do both steps in
+Docker:
 
 ```bash
 docker compose run --rm --build pipeline sh -c "python -m src.run_pipeline && python -m pytest"
@@ -185,12 +196,23 @@ We do not use accuracy: always predicting "no maintenance" would score 80% and c
 These are recorded results. The final model was evaluated on the test data once, after its settings were frozen. The test data had
 also been used earlier, during feature engineering, for one check of the simple rule. Neither check changed any decision.
 
+## Experiments after the final model
+
+Neither experiment changed the final model or its threshold, and neither scored the test data.
+
+- **New features (measured on validation):** one of 16 alternatives passed our adoption rule (PR-AUC 0.6300 against 0.6232), but its gain looked
+  partly like chance and it caught no more cases at our threshold, so we kept the final model. [Report](docs/feature_experiments.md)
+- **Re-checking missing temperatures (estimated, not measured):** recall might rise from 0.41 to about 0.45 if the original reading could be recovered. A new
+  reading taken later would help little, because overheating in this data does not last, so we do not recommend routine re-checks.
+  [Report](docs/temperature_recheck_experiment.md)
+
 ## Limitations and recommendations
 
 - **About 60% of maintenance cases are missed** because their sensors look normal. Use the alerts alongside regular maintenance, not
   instead of it.
-- **Readings with a missing temperature can't trigger a temperature alert,** because the filled-in value is about 75 °C. Reducing missing
-  readings would help.
+- **Readings with a missing temperature can't trigger a temperature alert,** because the filled-in value is about 75 °C. Make the sensors more
+  reliable, for example with a backup temperature sensor, rather than re-checking readings afterwards
+  ([why](#experiments-after-the-final-model)).
 - **The 90 °C and 80 mm/s limits come from this dataset,** not from the manufacturer, and negative vibration is unexplained. Confirm both
   with engineers.
 - **F1 treats a missed failure and a false alarm as equally costly.** Agree the real costs with the maintenance team before changing the
@@ -205,6 +227,7 @@ also been used earlier, during feature engineering, for one check of the simple 
 │   ├── run_pipeline.py            runs the whole pipeline
 │   ├── clean_machine_readings.py  data cleaning
 │   ├── feature_engineering.py     engineered features and time-based split
+│   ├── run_experiments.py, recheck_experiment.py  experiments, separate from the pipeline
 │   └── modelling/                 preprocessing, models, tuning, evaluation
 ├── config/modelling.yaml          all settings
 ├── outputs/                       pipeline results (created when you run it, not committed)
@@ -226,6 +249,8 @@ also been used earlier, during feature engineering, for one check of the simple 
 
 - [docs/technical_documentation.md](docs/technical_documentation.md): data preparation, leakage prevention and code structure
 - [docs/model_evaluation.md](docs/model_evaluation.md): model comparison, tuning, error analysis and test results
+- [docs/feature_experiments.md](docs/feature_experiments.md) and
+  [docs/temperature_recheck_experiment.md](docs/temperature_recheck_experiment.md): experiments after the final model
 - [docs/Problem Statement.pdf](docs/Problem%20Statement.pdf): assignment brief
 
 Earlier reports in `docs/` are kept for reference.
