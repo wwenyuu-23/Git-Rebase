@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from sklearn.pipeline import Pipeline
 
 from src import run_pipeline as rp
 from src.modelling.config import REPO_ROOT, ConfigError, load_config
@@ -164,6 +167,19 @@ def test_rerun_is_reproducible_and_replaces_the_outputs(project):
 
 # --- Safeguards: test split and historical records ---------------------------------
 
+def test_only_training_rows_are_fitted(project, monkeypatch):
+    fitted = []
+    original = Pipeline.fit
+
+    def spy(self, X, y=None, **params):
+        fitted.append((list(X.index), list(y.index)))
+        return original(self, X, y, **params)
+    monkeypatch.setattr(Pipeline, "fit", spy)
+    project.run()
+    training_rows = list(range(N_TRAIN))
+    assert fitted == [(training_rows, training_rows)]                  # one fit, so no tuning either
+
+
 def test_test_split_cannot_affect_the_run(project):
     """Invalid test labels and extreme test sensors change nothing, so nothing reads them."""
     normal = project.run()
@@ -198,7 +214,11 @@ def test_historical_records_are_not_changed(project):
 
 
 @pytest.mark.parametrize("folder", ["saved_model", "docs/results", "src"])
-def test_protected_output_folders_are_refused(project, folder):
+def test_protected_output_folders_are_refused(project, folder, monkeypatch):
+    # If the check ever breaks, stop here instead of overwriting the real files.
+    def stop(*args):
+        raise AssertionError("the pipeline started despite a protected output folder")
+    monkeypatch.setattr(rp, "run_cleaning", stop)
     before = snapshot()
     project.out = REPO_ROOT / folder
     with pytest.raises(rp.PipelineError, match="protected folder"):
@@ -228,6 +248,42 @@ def test_changed_frozen_settings_are_refused(project, key, value):
     project.fails(ConfigError, f"differs from the frozen model.*{key}")
 
 
+@pytest.mark.parametrize(("path", "value"), [
+    ("models.hist_gradient_boosting.params.class_weight", None),
+    ("models.hist_gradient_boosting.params.l2_regularization", 50.0),
+    ("thresholds.temperature", 70.0),
+    ("split_boundaries.train_end", 0.8),
+    ("evaluation.candidate_feature_sets.D", ["temperature"]),
+    ("random_state", 1),
+    ("final_model.artifacts.metadata", "other.json"),
+])
+def test_changed_model_sections_are_refused(project, path, value):
+    *parents, key = path.split(".")
+    section = project.config
+    for parent in parents:
+        section = section[parent]
+    section[key] = value
+    project.write()
+    project.fails(ConfigError, f"differs from the frozen model.*{path}")
+
+
+def test_project_config_keeps_the_evaluated_settings(config):
+    """Written out again here, because the project config is the pipeline's reference."""
+    assert config["models"]["hist_gradient_boosting"] == {"scale": False, "params": {
+        "learning_rate": 0.1, "max_iter": 100, "max_leaf_nodes": 31, "min_samples_leaf": 20,
+        "l2_regularization": 0.0, "class_weight": "balanced", "early_stopping": False}}
+    assert config["final_model"]["params"] == {
+        "learning_rate": 0.05, "max_iter": 100, "max_leaf_nodes": 15, "min_samples_leaf": 100}
+    assert config["final_model"]["decision_threshold"] == 0.7463
+    assert config["thresholds"] == {"temperature": 90.0, "vibration": 80.0}
+    assert config["random_state"] == 42
+
+
+def test_other_scikit_learn_version_is_refused(project, monkeypatch):
+    monkeypatch.setattr(rp.sklearn, "__version__", "0.0.0")
+    project.fails(ConfigError, "scikit-learn 0.0.0")
+
+
 # --- Failures ----------------------------------------------------------------------
 
 def test_missing_raw_file(project):
@@ -250,6 +306,16 @@ def test_missing_config_section(project, section):
     del project.config[section]
     project.write()
     project.fails(ConfigError, section)
+
+
+@pytest.mark.parametrize("key", ["params", "artifacts"])
+def test_malformed_final_model_section(config, monkeypatch, key):
+    """The project config itself is broken, so there is no good reference to compare with."""
+    broken = copy.deepcopy(config)
+    del broken["final_model"][key]
+    monkeypatch.setattr(rp, "load_config", lambda: broken)
+    with pytest.raises(ConfigError, match=f"malformed.*{key}"):
+        rp.check_frozen_settings(broken)
 
 
 @pytest.mark.parametrize("key", ["raw_csv", "cleaned_csv"])
@@ -294,6 +360,41 @@ def test_failed_run_keeps_the_previous_outputs(project, monkeypatch):
     assert {path.name: path.read_bytes() for path in project.out.iterdir()} == before
 
 
+@pytest.mark.parametrize("locked", sorted(OUTPUTS))
+@pytest.mark.parametrize("earlier_run", [True, False])
+def test_locked_output_file_never_leaves_mixed_outputs(project, monkeypatch, locked, earlier_run):
+    """E.g. the predictions CSV is open in Excel. The second run uses different data."""
+    before = {}
+    if earlier_run:
+        project.run()
+        before = {path.name: path.read_bytes() for path in project.out.iterdir()}
+    raw = make_raw()
+    raw["temperature"] += 3
+    project.write(raw)
+
+    original = rp.os.replace
+
+    def replace(source, target):
+        new_file = Path(target) == project.out / locked and Path(source).parent.name != "previous"
+        if new_file:
+            raise PermissionError("file is open in another program")
+        original(source, target)
+    monkeypatch.setattr(rp.os, "replace", replace)
+    with pytest.raises(rp.PipelineError, match="open in another program"):
+        project.run()
+    assert {path.name: path.read_bytes() for path in project.out.iterdir()} == before
+
+
+def test_saved_model_that_predicts_differently_is_refused(project, monkeypatch):
+    class OtherModel:
+        def predict_proba(self, X):
+            return np.zeros((len(X), 2))
+    monkeypatch.setattr(rp, "load_final_model", lambda *args: (OtherModel(), {}))
+    with pytest.raises(rp.PipelineError, match="does not reproduce"):
+        project.run()
+    assert not any(project.out.iterdir())
+
+
 # --- Command line and shell script -------------------------------------------------
 
 def test_command_line_success(project):
@@ -316,3 +417,32 @@ def test_shell_script_has_lf_endings_and_stops_on_errors():
     script = (REPO_ROOT / "run.sh").read_bytes()
     assert b"\r" not in script
     assert script.startswith(b"#!/usr/bin/env bash\n") and b"set -euo pipefail" in script
+
+
+def _run_script(project: Project, python: str) -> subprocess.CompletedProcess:
+    bash = shutil.which("bash")
+    if bash is None or "system32" in bash.lower() or "windowsapps" in bash.lower():   # WSL launcher
+        pytest.skip("bash (or Git Bash) is not available.")
+    return subprocess.run(
+        [bash, (REPO_ROOT / "run.sh").as_posix(), "--config", project.config_path.as_posix(),
+         "--output-dir", project.out.as_posix()],
+        cwd=project.folder, env={**os.environ, "PYTHON": python}, capture_output=True, text=True)
+
+
+def test_shell_script_runs_from_another_folder(project):
+    result = _run_script(project, Path(sys.executable).as_posix())
+    assert result.returncode == 0, result.stderr
+    assert "finished successfully" in result.stdout
+    assert {path.name for path in project.out.iterdir()} == OUTPUTS
+
+
+def test_shell_script_reports_a_failed_pipeline(project):
+    project.raw_csv.unlink()
+    result = _run_script(project, Path(sys.executable).as_posix())
+    assert result.returncode == 1
+    assert "Raw data not found" in result.stderr and "successfully" not in result.stdout
+
+
+def test_shell_script_reports_missing_python(project):
+    result = _run_script(project, "no-such-python")
+    assert result.returncode == 1 and "Python 3.11 or newer not found" in result.stderr

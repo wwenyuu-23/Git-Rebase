@@ -63,12 +63,16 @@ DEFAULT_OUTPUT_DIR = REPO_ROOT / "outputs"
 MODEL_FILE = "final_model.joblib"
 PREDICTIONS_FILE = "validation_predictions.csv"
 METADATA_FILE = "run_metadata.json"
+OUTPUT_FILES = (MODEL_FILE, PREDICTIONS_FILE, METADATA_FILE)
 
 # Historical records and source files: the pipeline must never write here.
 PROTECTED_DIRS = ("docs", "saved_model", "src", "tests", "config", "notebooks", ".git")
 
 # Settings recorded with the historical evaluation that this run must reproduce.
 FROZEN_KEYS = ("model", "feature_set", "params", "decision_threshold")
+# Config sections that also shape the model; a custom config may not change them.
+FROZEN_SECTIONS = ("columns", "splits", "split_boundaries", "thresholds", "feature_sets",
+                   "evaluation", "random_state", "models", "final_model")
 
 
 class PipelineError(RuntimeError):
@@ -89,21 +93,42 @@ def _stage(name: str) -> Iterator[None]:
 # Checks made before anything is written
 # ------------------------------------------------------------
 
+def _differences(current: Any, frozen: Any, name: str) -> list[str]:
+    """Describe every value in ``current`` that differs from ``frozen``."""
+    if isinstance(current, dict) and isinstance(frozen, dict):
+        return [line for key in {**frozen, **current}
+                for line in _differences(current.get(key), frozen.get(key), f"{name}.{key}")]
+    return [] if current == frozen else [f"{name}: {current!r} (frozen: {frozen!r})"]
+
+
 def check_frozen_settings(config: dict[str, Any]) -> dict[str, Any]:
-    """Return the final model settings; refuse any that differ from the evaluated model."""
-    settings = final_settings(config)
-    record_path = REPO_ROOT / settings["artifacts"]["metadata"]
+    """Return the final model settings; refuse any that differ from the evaluated model.
+
+    Two references are used: the project's own config (a custom config may only
+    change paths and unrelated sections) and the committed record of the final model.
+    """
+    reference = load_config()
+    changed = [line for section in FROZEN_SECTIONS
+               for line in _differences(config.get(section), reference.get(section), section)]
+    if changed:
+        raise ConfigError("Config differs from the frozen model - " + "; ".join(changed))
+
+    try:
+        settings = final_settings(config)
+        record_path = REPO_ROOT / settings["artifacts"]["metadata"]
+        current = {**{key: settings[key] for key in FROZEN_KEYS},
+                   "model_columns": settings["columns"],
+                   "random_state": config["random_state"]}
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ConfigError(f"final_model settings are incomplete or malformed: {error!r}") from error
+
     if not record_path.is_file():
         raise ConfigError(f"Record of the frozen final model not found: {record_path}")
     record = json.loads(record_path.read_text(encoding="utf-8"))
-
-    current = {**{key: settings[key] for key in FROZEN_KEYS},
-               "model_columns": settings["columns"],
-               "random_state": config.get("random_state")}
-    changed = [f"{key}: {value!r} (frozen: {record[key]!r})"
-               for key, value in current.items() if value != record[key]]
+    changed = [line for key, value in current.items()
+               for line in _differences(value, record.get(key), key)]
     if changed:
-        raise ConfigError("final_model differs from the frozen model - " + "; ".join(changed))
+        raise ConfigError("Config differs from the frozen model - " + "; ".join(changed))
     if sklearn.__version__ != record["scikit_learn_version"]:
         raise ConfigError(
             f"scikit-learn {sklearn.__version__} is installed but the frozen model needs "
@@ -130,7 +155,7 @@ def check_paths(config: dict[str, Any], output_dir: Path) -> None:
 
     report = _cleaning_report_path(config)
     written = [paths["cleaned_csv"], paths["feature_engineered_csv"], report,
-               *(output_dir / name for name in (MODEL_FILE, PREDICTIONS_FILE, METADATA_FILE))]
+               *(output_dir / name for name in OUTPUT_FILES)]
     written = [path.resolve() for path in written]
     if len({raw, *written}) != len(written) + 1:
         raise ConfigError("The raw data and every pipeline output must be different files.")
@@ -190,6 +215,26 @@ def _run_details(config: dict[str, Any], config_path: Path, parts: dict[str, pd.
     }
 
 
+def _replace_outputs(staging: Path, output_dir: Path) -> None:
+    """Move the new files into place; if one is locked, put every earlier file back."""
+    backup = staging / "previous"
+    backup.mkdir()
+    placed = []
+    try:
+        for name in OUTPUT_FILES:
+            if (output_dir / name).exists():
+                os.replace(output_dir / name, backup / name)
+            os.replace(staging / name, output_dir / name)
+            placed.append(name)
+    except BaseException:
+        for name in OUTPUT_FILES:
+            if (backup / name).exists():
+                os.replace(backup / name, output_dir / name)
+            elif name in placed:
+                (output_dir / name).unlink()
+        raise
+
+
 def save_outputs(pipeline: Pipeline, config: dict[str, Any], details: dict[str, Any],
                  predictions: pd.DataFrame, X_val: pd.DataFrame, output_dir: Path) -> dict[str, Any]:
     """Save model, predictions and metadata, replacing earlier outputs only if all succeed."""
@@ -204,8 +249,7 @@ def save_outputs(pipeline: Pipeline, config: dict[str, Any], details: dict[str, 
         if not np.array_equal(reloaded.predict_proba(X_val), pipeline.predict_proba(X_val)):
             raise RuntimeError("The saved model does not reproduce the trained model's predictions.")
 
-        for name in (MODEL_FILE, PREDICTIONS_FILE, METADATA_FILE):
-            os.replace(staging / name, output_dir / name)
+        _replace_outputs(staging, output_dir)
     return metadata
 
 
