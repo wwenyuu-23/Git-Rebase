@@ -12,8 +12,8 @@ maintenance cases (recall 0.404). See [Results](#results).
 
 | Member | GitHub | `.py` files committed (from Git history) |
 |---|---|---|
-| Kwek Na Yi | kwek-na-yi | `src/clean_machine_readings.py`, `src/feature_engineering.py`, and in `src/modelling/`: `config.py`, `data.py`, `transformers.py`, `pipeline.py`, `baselines.py`, `models.py`, `metrics.py`, `training.py`, `run_training.py`, `plots.py` |
-| Chew Wen Yu | wwenyuu-23 | `src/run_pipeline.py`, and in `src/modelling/`: `importance.py`, `evaluation.py`, `tuning.py`, `diagnostics.py`, `final_model.py`. Also the timestamp fix in `src/clean_machine_readings.py` |
+| Kwek Na Yi | kwek-na-yi | `src/clean_machine_readings.py`, and in `src/modelling/`: `config.py`, `data.py`, `transformers.py`, `pipeline.py`, `baselines.py`, `models.py`, `metrics.py`, `training.py`, `run_training.py`, `plots.py` |
+| Chew Wen Yu | wwenyuu-23 | `src/run_pipeline.py`, and in `src/modelling/`: `importance.py`, `evaluation.py`, `tuning.py`, `src/feature_engineering.py`, `diagnostics.py`, `final_model.py`. Also the timestamp fix in `src/clean_machine_readings.py` |
 
 **AI assistance:** we used Claude (Anthropic) in this project. Committing a file does not mean that its author wrote it without AI. At Kwek Na
 Yi's request, Claude:
